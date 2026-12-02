@@ -18,7 +18,7 @@
 #' \item{BVRT}{score at the Benton Visual Retention Test (BVRT), a
 #' psychometric test of spatial memory (integer in range 0-15)}
 #' \item{IST}{score at the Isaacs Set Test (IST) truncated at 15
-#' seconds, a test of verbal memory (integer in range 0-40)}
+#' seconds, a test of verbal fluency (integer in range 0-40)}
 #' \item{HIER}{score of physical dependency (0=no dependency, 1=mild
 #' dependency, 2=moderate dependency, 3=severe dependency)}
 #' \item{CESD}{score of a short self-report scale CES-D designed to
