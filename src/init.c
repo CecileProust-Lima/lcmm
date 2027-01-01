@@ -18,6 +18,8 @@ static R_FortranMethodDef FortRout[] = {
   {"logliklcmmcont", (DL_FUNC) &F77_SUB(logliklcmmcont), 43},
   {"logliklcmmord", (DL_FUNC) &F77_SUB(logliklcmmord), 36},
   {"loglikhlme", (DL_FUNC) &F77_SUB(loglikhlme), 31},
+  {"lcmmsplinebasis", (DL_FUNC) &F77_SUB(lcmmsplinebasis), 12},
+  {"hlmederiv", (DL_FUNC) &F77_SUB(hlmederiv), 23},
   {"postremult", (DL_FUNC) &F77_SUB(postremult), 37},
   {NULL, NULL, 0}
 };

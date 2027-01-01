@@ -864,12 +864,17 @@
         }
         else
         {   
-            res <- mla(b=b, m=length(b), fn=logliklcmm,
-                       clustertype=clustertype,.packages=NULL,
-                       epsa=convB,epsb=convL,epsd=convG,partialH=indexHr,
-                       digits=8,print.info=verbose,blinding=FALSE,
-                       multipleTry=25,file="",
-                       nproc=nproc,maxiter=maxiter,minimize=FALSE,
+            derivatives <- NULL
+            if (idlink0 == 0 && ncor0 == 0 && nea0 > 0 && idg0[1] != 0 && all(pprior0 >= 0)) {
+                derivatives <- hlmeDerivatives(Y0, X0, nmes0, ng0, idg0, idea0, idprob0,
+                                               idiag0, nwg0, prior0, pprior0, fix0, bfix,
+                                               linearLink=TRUE)
+            } else if (idlink0 == 2 && ng0 == 1 && ncor0 == 0 && nea0 > 0 && idg0[1] == 1) {
+                derivatives <- splineDerivatives(Y0, X0, nmes0, idg0, idea0, idiag0, zitr, fix0, bfix)
+            }
+            res <- fitGaussianModel(b, logliklcmm, derivatives, clustertype, convB, convL,
+                       convG, indexHr, verbose, nproc, maxiter, refine=idlink0 == 2,
+                       betaInformation=idlink0 == 1 && ng0 == 1 && ncor0 == 0 && nproc == 1,
                        Y0=Y0,X0=X0,prior0=prior0,pprior0=pprior0,idprob0=idprob0,idea0=idea0,
                        idg0=idg0,idcor0=idcor0,ns0=ns0,ng0=ng0,nv0=nv0,nobs=nobs0,
                        nea0=nea0,nmes0=nmes0,idiag=idiag0,nwg0=nwg0,ncor0=ncor0,

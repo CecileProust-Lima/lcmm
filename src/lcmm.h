@@ -471,6 +471,16 @@ void F77_SUB(logliklcmmord)(double * Y0,
 			    int * estim0,
 			    double * loglik);
 
+void F77_SUB(lcmmsplinebasis)(int *n, int *ntrtot, double *y, double *knots,
+                             double *mm2, double *mm1, double *mm,
+                             double *im2, double *im1, double *im, int *span, int *ier);
+void F77_SUB(hlmederiv)(int *ns, int *ng, int *nobs, int *nx, int *nz,
+                        int *nw, int *nl, int *blocks, int *m, int *visits,
+                        double *design, double *membership, int *prior,
+                        double *weights, int *beta, int *row, int *col,
+                        double *theta, double *score, double *information, int *status,
+                        int *ne, double *event);
+
 void F77_SUB(loglikhlme)(double * Y0,
 			 double * X0, 
 			 int * Prior0, 

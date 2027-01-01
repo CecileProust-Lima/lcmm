@@ -14,7 +14,7 @@
 \code{mpjlcmm}, \code{externSurv}, \code{externX}
 \code{epoce} or \code{Diffepoce} objects}
 \usage{
-\method{summary}{lcmm}(object, ...)
+\method{summary}{lcmm}(object, long = 20, ...)
 }
 \arguments{
 \item{object}{an object inheriting from classes \code{hlme}, \code{lcmm},
@@ -22,6 +22,8 @@
 \code{Jointlcmm}, \code{mpjlcmm} for a Joint latent class mixed model or \code{epoce} or
 \code{Diffepoce} for predictive accuracy computations or \code{externSurv}, \code{externX}
 for secondary regression models.}
+
+\item{long}{integer. Names longer than \code{long} characters are shortened.}
 
 \item{\dots}{further arguments to be passed to or from other methods.  They
 are ignored in this function.}
