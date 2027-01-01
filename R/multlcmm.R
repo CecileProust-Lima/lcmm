@@ -1495,13 +1495,15 @@ multlcmm <- function(fixed,mixture,random,subject,classmb,ng=1,idiag=FALSE,nwg=F
     }
     else
     {   
-        res <- mla(b=b, m=length(b), fn=loglikmultlcmm,
-                   clustertype=clustertype,.packages=NULL,
-                   epsa=convB,epsb=convL,epsd=convG,partialH=indexHr,
-                   digits=8,print.info=verbose,blinding=FALSE,
-                   multipleTry=25,file="",
-                   nproc=nproc,maxiter=maxiter,minimize=FALSE,
-                   Y0=Y0,X0=X0,prior0=prior0,pprior0=pprior0,idprob0=idprob0,idea0=idea0,idg0=idg0,
+        derivatives <- NULL
+        if (all(idlink0 == 0) && ncor0 == 0 && nMC == 0 && chol == 1 &&
+            nea0 > 0 && idg0[1] != 0 && all(pprior0 >= 0)) {
+            derivatives <- multDerivatives(Y0, X0, nmes0, ng0, idg0, idea0, idprob0, idcontr0,
+                                           idiag0, nwg0, randomY, prior0, pprior0, fix0, bfix)
+        }
+        res <- fitGaussianModel(b, loglikmultlcmm, derivatives, clustertype, convB, convL,
+                       convG, indexHr, verbose, nproc, maxiter,
+                       Y0=Y0,X0=X0,prior0=prior0,pprior0=pprior0,idprob0=idprob0,idea0=idea0,idg0=idg0,
                    idcor0=idcor0,idcontr0=idcontr0,ny0=ny0,ns0=ns0,ng0=ng0,nv0=nv0,
                    nobs0=nobs0,nea0=nea0,nmes0=nmes0,idiag0=idiag0,nwg0=nwg0,
                    ncor0=ncor0,nalea0=nalea0,npm0=NPM,epsY0=epsY,idlink0=idlink0,
@@ -1605,14 +1607,21 @@ multlcmm <- function(fixed,mixture,random,subject,classmb,ng=1,idiag=FALSE,nwg=F
             ppi1 <- matrix(1, nrow=ns0, ncol=1)
             if(ng0 > 1) ppi1 <- matrix(post$ppi2, nrow=ns0, ncol=ng0, byrow=TRUE)
 
-            nMC <- max(1, nMC)
+            # Conditioning on RE removes the first nea0 integration dimensions.
+            posteriorDim <- nalea0 + if (ncor0 > 0) maxmes else 0L
+            posteriorCount <- if (posteriorDim == 0) 1L else max(1L, nMC)
+            posteriorNodes <- numeric()
+            if (posteriorDim > 0) {
+                if (methInteg == 3 && nMC > 0) {
+                    posteriorNodes <- as.vector(seqMC)[nea0 * nMC + seq_len(posteriorDim * nMC)]
+                } else {
+                    posteriorNodes <- posteriorDraws(posteriorCount, posteriorDim, methInteg == 2)
+                }
+            }
 
             sumnmes <- 0
             for(i in 1:ns0)
             {
-                dimMC <- nalea0 # integrale sur l'intercept specifique au test
-                if(ncor0>0) dimMC <- nmes0[i,] # on integre sur BM/AR
-                
                 for(g in 1:ng0)
                 {
                     RE <- rep(0, nea0)
@@ -1627,7 +1636,7 @@ multlcmm <- function(fixed,mixture,random,subject,classmb,ng=1,idiag=FALSE,nwg=F
                                nbzitr0=nbzitr0, zitr=zitr, uniqueY0=uniqueY0,
                                indiceY0=indiceY0[sumnmes+1:sum(nmes0[i,])],
                                nvalSPLORD0=nvalSPLORD0,
-                               nMC0=nMC, dimMC0=dimMC, seqMC0=seqMC,
+                               nMC0=posteriorCount, dimMC0=posteriorDim, seqMC0=posteriorNodes,
                                chol0=1)$b
 
                     predREord[, i] <- predREord[, i] + ppi1[i, g] * res[1:nea0]

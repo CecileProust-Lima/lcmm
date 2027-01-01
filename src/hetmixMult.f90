@@ -66,7 +66,7 @@ double precision function vrais_multo_i(b,npm,id,thi,jd,thj,i)
 
   double precision :: vrais,eps,det,som,thi,thj,temp,eta0,vrais_Y
   double precision ::Y4,jacobien,beta_densite,ytemp
-  double precision,dimension(maxmes) :: mu,Y1,Y2,Y3,tcor
+  double precision,dimension(maxmes) :: mu,Y1,Y2,tcor
   double precision,dimension(ng) :: pi
   double precision,dimension(-1:maxval(ntrtot)-3)::splaa
   double precision::aa1,bb1,dd1,aa,bb,betai,cc1
@@ -74,7 +74,9 @@ double precision function vrais_multo_i(b,npm,id,thi,jd,thj,i)
   double precision,dimension(maxmes)::wi,wsim
   double precision,dimension(ny)::asim
   double precision::ai,binf,bsup
-  double precision::SX,x22,div,vrais_l
+  double precision::SX,x22,vrais_l
+  double precision :: fixed_mean(maxmes,ng),noise(ny),mean_variance(ny),logdet(ny)
+  integer :: count_y,base
   double precision,external::alnorm
 
 
@@ -370,6 +372,26 @@ double precision function vrais_multo_i(b,npm,id,thi,jd,thj,i)
   ! contribution individuelle a la vraisemblance
   vrais_multo_i=0.d0
 
+  ! Conditional on the shared effects, each continuous covariance is s^2 I + a^2 11'.
+  ! Its mean and contrast eigenvalues are invariant over classes and integration nodes.
+  if (nMC.gt.0) then
+     base=nprob+nef+ncontr+nvc+nwg+ncor
+     do yk=1,ny
+        count_y=nmes(i,yk)
+        if (idlink(yk).eq.3.or.count_y.eq.0) cycle
+        noise(yk)=b1(base+yk)**2
+        mean_variance(yk)=noise(yk)
+        if (nalea.eq.ny) mean_variance(yk)=noise(yk)+count_y*b1(base+ny+yk)**2
+        if (mean_variance(yk).le.0.d0.or.(noise(yk).le.0.d0.and.count_y.gt.1)) then
+           vrais_multo_i=-1.d9
+           return
+        end if
+        logdet(yk)=log(mean_variance(yk))
+        if (count_y.gt.1) logdet(yk)=logdet(yk)+(count_y-1)*log(noise(yk))
+        if (ng.eq.1) logdet(yk)=logdet(yk)+count_y*log(dble(2*3.14159265))
+     end do
+  end if
+
   if (ng.eq.1) then
      ! sans classes latentes : ng=1
      
@@ -438,33 +460,17 @@ double precision function vrais_multo_i(b,npm,id,thi,jd,thj,i)
            end do
         end do
 
-        CALL dsinv(Vi,sum(nmes(i,:)),eps,ier,det)
+        call factor_covariance(Vi,sum(nmes(i,:)),eps,ier,det)
         if (ier.eq.-1) then
            vrais_multo_i=-1.d9
-           !print*,"-1.d9 dsinv que continu"
            goto 654
         end if
 
-        !     retransformation du vecteur Vi en matrice :
-        VC=0.d0
-        do j=1,sum(nmes(i,:))
-           do k=1,sum(nmes(i,:))
-              if (k.ge.j) then
-                 VC(j,k)=Vi(j+k*(k-1)/2)
-              else
-                 VC(j,k)=Vi(k+j*(j-1)/2)
-              end if
-           end do
-        end do
-
         mu=0.d0
         y2=0.d0
-        y3=0.d0
-        y4=0.d0
         mu=matmul(X00,b0)+matmul(X01,b01)
         Y2=Y1-mu
-        Y3=matmul(VC,Y2)
-        Y4=DOT_PRODUCT(Y2,Y3)
+        call mahalanobis_squared(Vi,sum(nmes(i,:)),Y2,Y4)
 
         vrais_Y=-sum(nmes(i,:))*dlog(dble(2*3.14159265))-det
         vrais_Y = vrais_Y-Y4
@@ -473,6 +479,7 @@ double precision function vrais_multo_i(b,npm,id,thi,jd,thj,i)
      else
 !!!!!!!!!! au moins 1 ordinal !!!!!!!!!!!!!
 
+        fixed_mean(:,1)=matmul(X00,b0)+matmul(X01,b01)
         som=0.d0
         do l=1,nMC
            
@@ -568,7 +575,7 @@ double precision function vrais_multo_i(b,npm,id,thi,jd,thj,i)
 
 
            ! esperance conditionnelle
-           mu = matmul(X00,b0)+matmul(X01,b01)+matmul(Z,ui)
+           mu = fixed_mean(:,1)+matmul(Z,ui)
            if(ncor.gt.0) mu = mu+wi
 
            sumMesYk=0
@@ -598,7 +605,7 @@ double precision function vrais_multo_i(b,npm,id,thi,jd,thj,i)
                        end if
                     else
                        !! QMC
-                       asim(yk) = seqMC(nMC*(nea+sum(nmes(i,:)))+l)
+                       asim(yk) = seqMC(size(seqMC)-nMC*(nalea-yk+1)+l)
                        ai = b1(nprob+nef+ncontr+nvc+nwg+ncor+ny+yk)*asim(yk)
                     end if
                  end if
@@ -648,65 +655,10 @@ double precision function vrais_multo_i(b,npm,id,thi,jd,thj,i)
               else
                  !! yk est continu
 
-                 if(nmes(i,yk).gt.0) then
-                 !! variance de Y|ui,wi
-                 VC=0.d0
-                 do j1=1,nmes(i,yk)
-                    VC(j1,j1) = b1(nprob+nef+ncontr+nvc+nwg+ncor+yk)**2 !variance de l'erreur yk
-                    if (nalea.eq.ny) then ! intercept aleatoire de yk
-                       do j2=1,nmes(i,yk)
-                          VC(j1,j2) = VC(j1,j2) + &
-                               b1(nprob+nef+ncontr+nvc+nwg+ncor+ny+yk)**2
-                       end do
-                    end if
-                 end do
-
-                 ! Vi en vecteur
-                 jj=0
-                 Vi=0.d0
-                 do j1=1,nmes(i,yk)
-                    do j2=j1,nmes(i,yk)
-                       jj=j1+j2*(j2-1)/2
-                       Vi(jj)=VC(j1,j2)
-                    end do
-                 end do
-
-                 ! inversion
-                 CALL dsinv(Vi,nmes(i,yk),eps,ier,det)
-                 if (ier.eq.-1) then
-                    vrais_multo_i=-1.d9
-                    !print*,"-1.d9 dsinv continu MC"
-                    goto 654
+                 if (nmes(i,yk).gt.0) then
+                    vrais_l=vrais_l*conditional_density(yk,sumMesYk,nmes(i,yk))
                  end if
-
-                 ! retransformation du vecteur Vi en matrice :
-                 VC=0.d0
-                 do j1=1,nmes(i,yk)
-                    do j2=1,nmes(i,yk)
-                       if (j2.ge.j1) then
-                          VC(j1,j2)=Vi(j1+j2*(j2-1)/2)
-                       else
-                          VC(j1,j2)=Vi(j2+j1*(j1-1)/2)
-                       end if
-                    end do
-                 end do
-
-                 ! calcul de la vrais
-                 Y2=0.d0
-                 Y3=0.d0
-                 Y4=0.d0
-                 do j=1,nmes(i,yk)
-                    Y2(j) = Y1(sumMesYk+j)-mu(sumMesYk+j)
-                 end do
-                 Y3=matmul(VC,Y2)
-                 Y4=DOT_PRODUCT(Y2,Y3)
-                 
-                 div = (dble(2*3.14159265)**(dble(nmes(i,yk)/2.d0)))*sqrt(exp(det))
-
-                 vrais_l = vrais_l * exp(-Y4/2.d0)/div
               end if
-
-           end if
 
               sumMesYk = sumMesYk+nmes(i,yk)
               sumntr = sumntr + ntrtot(yk)
@@ -876,35 +828,17 @@ double precision function vrais_multo_i(b,npm,id,thi,jd,thj,i)
            end do
 
 
-           CALL dsinv(Vi,sum(nmes(i,:)),eps,ier,det)
+           call factor_covariance(Vi,sum(nmes(i,:)),eps,ier,det)
            if (ier.eq.-1) then
               vrais_multo_i=-1.d9
-              !print*,"-1.d9 dsinv 2"
               goto 654
            end if
 
-           !     retransformation du vecteur Vi en matrice :
-           VC=0.d0
-           do j=1,sum(nmes(i,:))
-              do k=1,sum(nmes(i,:))
-                 if (k.ge.j) then
-                    VC(j,k)=Vi(j+k*(k-1)/2)
-                 else
-                    VC(j,k)=Vi(k+j*(j-1)/2)
-                 end if
-              end do
-           end do
-
-
            mu=0.d0
            y2=0.d0
-           y3=0.d0
-           y4=0.d0
            mu=matmul(X00,b0)+matmul(X2,b2)+matmul(X01,b01)
            Y2=Y1-mu
-           Y3=Matmul(VC,Y2)
-           Y4=0.d0
-           Y4=DOT_PRODUCT(Y2,Y3)
+           call mahalanobis_squared(Vi,sum(nmes(i,:)),Y2,Y4)
            vrais_Y = vrais_Y + pi(g)*exp((-det-Y4)/2.d0)
         end do
 
@@ -913,7 +847,48 @@ double precision function vrais_multo_i(b,npm,id,thi,jd,thj,i)
      else
         !! au moins 1 ordinal
         !ppi(i,:) = 0.d0
-        som = 0.d0   
+           b2=0.d0
+           b0=0.d0
+           !! boucle sur les classes
+           do g=1,ng
+              nmoins=0
+              l2=0
+              m2=0
+              do k=1,nv
+                 if (idg(k).eq.1) then
+                    ! parametre a 0 pour l'intercept
+                    if (k.eq.1) then
+                       m2=m2+1
+                       b0(m2)=0.d0
+                    else
+                       m2=m2+1
+                       b0(m2)=b1(nprob+nmoins+1)
+                       nmoins=nmoins+1
+                    end if
+                 else if (idg(k).eq.2) then
+                    ! parametre a 0 pour l'intercept de la premiere classe
+                    if (k.eq.1) then
+                       if (g.eq.1) then
+                          l2=l2+1
+                          b2(l2)=0.d0
+                          nmoins=nmoins+ng-1
+                       else
+                          l2=l2+1
+                          b2(l2)=b1(nprob+nmoins+g-1)
+                          nmoins=nmoins+ng-1
+                       end if
+                    else
+                       l2=l2+1
+                       b2(l2)=b1(nprob+nmoins+g)
+                       nmoins=nmoins+ng
+                    end if
+                 end if
+              end do
+
+
+              fixed_mean(:,g)=matmul(X00,b0)+matmul(X01,b01)+matmul(X2,b2)
+           end do
+        som = 0.d0
         do l=1,nMC
            
            
@@ -1031,52 +1006,14 @@ double precision function vrais_multo_i(b,npm,id,thi,jd,thj,i)
               if(nalea.gt.0) then
                  asim=0.d0
                  do j=1,ny
-                    asim(j) = seqMC(nMC*(nea+sum(nmes(i,:))+j-1)+l)
+                    asim(j) = seqMC(size(seqMC)-nMC*(nalea-j+1)+l)
                  end do
               end if
            endif
 
-           b2=0.d0
-           b0=0.d0
            vrais=0.d0
-           !! boucle sur les classes
            do g=1,ng
-              vrais_l = 1.d0
-              nmoins=0
-              l2=0
-              m2=0
-              do k=1,nv
-                 if (idg(k).eq.1) then
-                    ! parametre a 0 pour l'intercept
-                    if (k.eq.1) then
-                       m2=m2+1
-                       b0(m2)=0.d0
-                    else
-                       m2=m2+1
-                       b0(m2)=b1(nprob+nmoins+1)
-                       nmoins=nmoins+1
-                    end if
-                 else if (idg(k).eq.2) then
-                    ! parametre a 0 pour l'intercept de la premiere classe
-                    if (k.eq.1) then
-                       if (g.eq.1) then
-                          l2=l2+1
-                          b2(l2)=0.d0
-                          nmoins=nmoins+ng-1
-                       else
-                          l2=l2+1
-                          b2(l2)=b1(nprob+nmoins+g-1)
-                          nmoins=nmoins+ng-1
-                       end if
-                    else
-                       l2=l2+1
-                       b2(l2)=b1(nprob+nmoins+g)
-                       nmoins=nmoins+ng
-                    end if
-                 end if
-              end do
-
-
+              vrais_l=1.d0
               ! variance covariance si spec aux classes :
               Ut1=Ut
               if (nwg.ne.0) then
@@ -1093,8 +1030,7 @@ double precision function vrais_multo_i(b,npm,id,thi,jd,thj,i)
 
 
               ! esperance conditionnelle
-              mu = matmul(X00,b0)+matmul(X01,b01)+matmul(X2,b2)
-              mu = mu+matmul(Z,ui)
+              mu = fixed_mean(:,g)+matmul(Z,ui)
               if(ncor.gt.0) mu = mu + wi
 
               sumMesYk=0
@@ -1157,65 +1093,11 @@ double precision function vrais_multo_i(b,npm,id,thi,jd,thj,i)
                  else
                     !! yk est continu
 
-                    if(nmes(i,yk).gt.0) then
-                    !! variance de Y|ui,wi
-                    VC=0.d0
-                    do j1=1,nmes(i,yk)
-                       VC(j1,j1) = b1(nprob+nef+ncontr+nvc+nwg+ncor+yk)**2 !variance de l'erreur yk
-                       if (nalea.eq.ny) then ! intercept aleatoire de yk
-                          do j2=1,nmes(i,yk)
-                             VC(j1,j2) = VC(j1,j2) + &
-                                  b1(nprob+nef+ncontr+nvc+nwg+ncor+ny+yk)**2
-                          end do
-                       end if
-                    end do
-
-                    ! Vi en vecteur
-                    jj=0
-                    Vi=0.d0
-                    do j1=1,nmes(i,yk)
-                       do j2=j1,nmes(i,yk)
-                          jj=j1+j2*(j2-1)/2
-                          Vi(jj)=VC(j1,j2)
-                       end do
-                    end do
-
-                    ! inversion
-                    CALL dsinv(Vi,nmes(i,yk),eps,ier,det)
-                    if (ier.eq.-1) then
-                       vrais_multo_i=-1.d9
-                       goto 654
+                    if (nmes(i,yk).gt.0) then
+                       vrais_l=vrais_l*conditional_density(yk,sumMesYk,nmes(i,yk))
+                       if(l.eq.1) vrais_multo_i = vrais_multo_i -dble(nmes(i,yk)/2.d0)*dlog(dble(2*3.14159265))
                     end if
-
-                    ! retransformation du vecteur Vi en matrice :
-                    VC=0.d0
-                    do j1=1,nmes(i,yk)
-                       do j2=1,nmes(i,yk)
-                          if (j2.ge.j1) then
-                             VC(j1,j2)=Vi(j1+j2*(j2-1)/2)
-                          else
-                             VC(j1,j2)=Vi(j2+j1*(j1-1)/2)
-                          end if
-                       end do
-                    end do
-
-                    ! calcul de la vrais
-                    Y2=0.d0
-                    Y3=0.d0
-                    Y4=0.d0
-                    do j=1,nmes(i,yk)
-                       Y2(j) = Y1(sumMesYk+j)-mu(sumMesYk+j)
-                    end do
-                    Y3=matmul(VC,Y2)
-                    Y4=DOT_PRODUCT(Y2,Y3) 
-
-                    !! densite gaussienne de yk
-                    vrais_l = vrais_l * exp((-det-Y4)/2.d0)
-
-                    if(l.eq.1) vrais_multo_i = vrais_multo_i -dble(nmes(i,yk)/2.d0)*dlog(dble(2*3.14159265))
                  end if
-
-              end if
 
                  sumMesYk = sumMesYk+nmes(i,yk)
                  sumntr = sumntr + ntrtot(yk)
@@ -1241,6 +1123,22 @@ double precision function vrais_multo_i(b,npm,id,thi,jd,thj,i)
   
   return
   
+contains
+
+  double precision function conditional_density(marker,offset,n)
+    integer, intent(in) :: marker,offset,n
+    double precision :: residual(n),center,quadratic
+
+    residual=Y1(offset+1:offset+n)-mu(offset+1:offset+n)
+    if (nalea.eq.ny.and.n.gt.1) then
+       center=sum(residual)/n
+       quadratic=sum((residual-center)**2)/noise(marker)+n*center**2/mean_variance(marker)
+    else
+       quadratic=dot_product(residual,residual)/mean_variance(marker)
+    end if
+    conditional_density=exp((-logdet(marker)-quadratic)/2.d0)
+  end function conditional_density
+
 end function vrais_multo_i
 
 
@@ -1257,14 +1155,18 @@ double precision function vrais_multo(b,m,id,thi,jd,thj)
   implicit none
 
   integer::m,i,id,jd
-  double precision::thi,thj,vrais_multo_i,temp
+  double precision::thi,thj,vrais_multo_i,temp,compensation,adjusted,total
   double precision,dimension(m)::b
 
   nmescur=0
   vrais_multo=0.d0
+  compensation=0.d0
   do i=1,ns
      temp=vrais_multo_i(b,m,id,thi,jd,thj,i)          
-     vrais_multo = vrais_multo + temp
+     adjusted = temp - compensation
+     total = vrais_multo + adjusted
+     compensation = (total - vrais_multo) - adjusted
+     vrais_multo = total
      if (temp.eq.-1.d9 .or. temp/temp.ne.1) then 
         !if (temp/temp.ne.1) write(*,*)"i=",i,"vrais= ",temp
         !if (temp.eq.-1.d9) then 
@@ -1968,7 +1870,7 @@ end do
                     if(nalea.gt.0) then
                        asim=0.d0
                        do j=1,ny
-                          asim(j) = seqMC(nMC*(nea+sum(nmes(i,:))+j-1)+l)
+                          asim(j) = seqMC(size(seqMC)-nMC*(nalea-j+1)+l)
                        end do
                     end if
                  endif
@@ -2732,7 +2634,7 @@ end do
            err3=0.d0
            if (nalea.eq.ny) then
            do yk=1,ny
-            err3(yk,:) = Valea(sum(nmes(i,1:yk)),:)
+              if (nmes(i,yk).gt.0) err3(yk,:) = Valea(sum(nmes(i,1:yk)),:)
            end do
            end if
            err4=0.d0
@@ -2984,7 +2886,7 @@ end do
            !pred_RE_Y
            err3=0.d0
            do yk=1,nalea
-            err3(yk,:) = Valea(sum(nmes(i,1:yk)),:)
+              if (nmes(i,yk).gt.0) err3(yk,:) = Valea(sum(nmes(i,1:yk)),:)
            end do
            err4=0.d0
            err4= matmul(err3,err1)         
