@@ -471,6 +471,13 @@ void F77_SUB(logliklcmmord)(double * Y0,
 			    int * estim0,
 			    double * loglik);
 
+void F77_SUB(hlmederiv)(int *ns, int *ng, int *nobs, int *nx, int *nz,
+                        int *nw, int *nl, int *blocks, int *m, int *visits,
+                        double *design, double *membership, int *prior,
+                        double *weights, int *beta, int *row, int *col,
+                        double *theta, double *score, double *information, int *status,
+                        int *ne, double *event);
+
 void F77_SUB(loglikhlme)(double * Y0,
 			 double * X0, 
 			 int * Prior0, 

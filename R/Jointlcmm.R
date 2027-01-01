@@ -2289,12 +2289,19 @@ Jointlcmm <- function(fixed,mixture,random,subject,classmb,ng=1,idiag=FALSE,nwg=
         }
         else
         {
-            res <- mla(b=b, m=length(b), fn=loglikJointlcmm,
-                       clustertype=clustertype,.packages=NULL,
-                       epsa=convB,epsb=convL,epsd=convG,partialH=indexHr,
-                       digits=8,print.info=verbose,blinding=FALSE,
-                       multipleTry=25,file="",
-                       nproc=nproc,maxiter=maxiter,minimize=FALSE,
+            derivatives <- NULL
+            if (all(typrisq == 2) && idtrunc == 0 && !any(idtdv != 0) && all(tsurv > 0) &&
+                idlink %in% c(-1, 0) && ncor0 == 0 && nea0 > 0 && idg0[1] != 0 && all(pprior0 >= 0)) {
+                eventModel <- weibullDerivatives(tsurv, devt, X0[cumsum(nmes0)-nmes0+1L, , drop=FALSE],
+                                                  ng0, nprob, risqcom, idcom, idspecif, nvarxevt, logspecif)
+                if (!is.null(eventModel)) {
+                    derivatives <- hlmeDerivatives(Y0, X0, nmes0, ng0, idg0, idea0, idprob0,
+                                                   idiag0, nwg0, prior0, pprior0, fix0, bfix,
+                                                   linearLink=idlink == 0, eventModel=eventModel)
+                }
+            }
+            res <- fitGaussianModel(b, loglikJointlcmm, derivatives, clustertype, convB, convL,
+                       convG, indexHr, verbose, nproc, maxiter,
                        Y0=Y0,X0=X0,prior0=prior0,pprior0=pprior0,tentr0=tsurv0,tevt0=tsurv,devt0=devt,
                        ind_survint0=ind_survint,idprob0=idprob0,idea0=idea0,idg0=idg0,
                        idcor0=idcor0,idcom0=idcom,idspecif0=idspecif,idtdv0=idtdv,

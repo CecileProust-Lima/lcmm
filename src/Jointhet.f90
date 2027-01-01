@@ -83,14 +83,14 @@
      ! use donnees_indivm,only:nmescur
 
       IMPLICIT NONE
-      integer ::i,j,k,l,m,g,l2,m2,id,jd,jj,npm,ll,ii
+      integer ::i,j,k,l,m,g,l2,m2,id,jd,npm,ll,ii
       integer ::ier,nmoins,kk,j1,j2,q
       integer::ke,sumnrisq,nevtxcurr,nxevtcurr
       double precision,dimension(maxmes,nv) ::X00,X2
       double precision,dimension(maxmes,nea) ::Z,P
       double precision,dimension(nvarprob) ::Xprob,bprob 
       double precision,dimension(nea,nea) ::Ut,Ut1
-      double precision,dimension(maxmes,maxmes) ::VC,Corr
+      double precision,dimension(maxmes,maxmes) ::Corr
       double precision,dimension(npm) :: b
       double precision,dimension(npmtot) :: b1
       double precision,dimension(maxmes*(maxmes+1)/2) ::Vi
@@ -102,7 +102,7 @@
       double precision :: vrais,eps,det,som,thi,thj,temp,eta0,fevt,varexpsurv
       double precision ::Y4,expo,jacobien,beta_densite,ytemp &
            ,surv_glob,surv0_glob
-      double precision,dimension(maxmes) :: mu,Y1,Y2,Y3,tcor
+      double precision,dimension(maxmes) :: mu,Y1,Y2,tcor
       double precision,dimension(ng) :: pi
       double precision,dimension(-1:ntrtot-3)::splaa
       double precision::aa1,bb1,dd1,aa,bb,betai,cc1,entretard,retard
@@ -391,39 +391,11 @@
          if (nwg.eq.0.OR.NG.EQ.1) then
             P=0.d0
             P=MATMUL(Z,Ut)
-            VC=0.d0
-            VC=MATMUL(P,transpose(P))+Corr
-
-! Vi en vecteur
-
-            jj=0
-            Vi=0.d0
-            do j=1,nmes(i)
-               do k=j,nmes(i)
-                  jj=j+k*(k-1)/2
-                  Vi(jj)=VC(j,k)
-               end do
-            end do
-
-            CALL dsinv(Vi,nmes(i),eps,ier,det)
+            call factor_mixed_covariance(P,Corr,maxmes,nea,nmes(i),Vi,eps,ier,det)
             if (ier.eq.-1) then
                vrais_comp_i=-1.d9
-               !print*,"pb inv Vi"
                goto 654
             end if
-
-!     retransformation du vecteur Vi en matrice :
-
-            VC=0.d0
-            do j=1,nmes(i)
-               do k=1,nmes(i)
-                  if (k.ge.j) then
-                     VC(j,k)=Vi(j+k*(k-1)/2)
-                  else
-                     VC(j,k)=Vi(k+j*(j-1)/2)
-                  end if
-               end do
-            end do
         end if
 
 !     debut du calcul de la vraisemblance
@@ -500,12 +472,9 @@
           
           mu=0.d0
           y2=0.d0
-          y3=0.d0
-          y4=0.d0
           mu=matmul(X00,b0)
           Y2=Y1-mu
-          Y3=matmul(VC,Y2)
-          Y4=DOT_PRODUCT(Y2,Y3)
+          call mahalanobis_squared(Vi,nmes(i),Y2,Y4)
 
           vrais=vrais-Y4        
               
@@ -732,52 +701,19 @@
 
                   P=0.d0
                   P=MATMUL(Z,Ut1)
-                  VC=0.d0
-                  VC=MATMUL(P,transpose(P))+Corr
-
-! Vi en vecteur
-                  Vi=0.d0
-                  jj=0
-                  do j=1,nmes(i)
-                     do k=j,nmes(i)
-                        jj=j+k*(k-1)/2
-                        Vi(jj)=VC(j,k)
-                     end do
-                  end do
-
-
-                  CALL dsinv(Vi,nmes(i),eps,ier,det)
+                  call factor_mixed_covariance(P,Corr,maxmes,nea,nmes(i),Vi,eps,ier,det)
                   if (ier.eq.-1) then
-                     !print*,"pb dsinv ier=-1"
                      vrais_comp_i=-1.d9
                      goto 654
                   end if
-
-
-!     retransformation du vecteur Vi en matrice :
-
-                  VC=0.d0
-                  do j=1,nmes(i)
-                     do k=1,nmes(i)
-                        if (k.ge.j) then
-                           VC(j,k)=Vi(j+k*(k-1)/2)
-                        else
-                           VC(j,k)=Vi(k+j*(j-1)/2)
-                        end if
-                     end do
-                  end do
-
                end if
 
                mu=0.d0
                y2=0.d0
-               y3=0.d0
-               y4=0.d0
 
                mu=matmul(X00,b0)+matmul(X2,b2)
                Y2=Y1-mu
-               Y3=Matmul(VC,Y2)
-               Y4=DOT_PRODUCT(Y2,Y3)
+               call mahalanobis_squared(Vi,nmes(i),Y2,Y4)
 
                surv_glob=0.d0
                surv0_glob=0.d0
@@ -850,18 +786,22 @@
         implicit none
 
         integer::m,i,id,jd
-        double precision::thi,thj,vrais_comp_i,temp
+        double precision::thi,thj,vrais_comp_i,temp,compensation,adjusted,total
         double precision,dimension(m)::b
 
         vrais_surv=0.d0
 
         nmes_curr=0
         vrais_comp=0.d0
+        compensation=0.d0
         do i=1,ns
 
            temp=vrais_comp_i(b,m,id,thi,jd,thj,i)
 
-           vrais_comp = vrais_comp + temp
+           adjusted = temp - compensation
+           total = vrais_comp + adjusted
+           compensation = (total - vrais_comp) - adjusted
+           vrais_comp = total
            if (temp.eq.-1.d9 .or. temp/temp.ne.1) then
               vrais_comp = -1.d9
               !print*,"temp",temp
