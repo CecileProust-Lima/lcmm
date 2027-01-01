@@ -74,7 +74,7 @@
 
       implicit none
       integer,save ::ns,ng,nv,idiag,ncssg,nvc,nea,ncg,nwg,ncor
-      integer,save ::nprob,nvarprob,maxmes,nobs,npmtot
+      integer,save ::nprob,maxmes,nobs,npmtot
       double precision,dimension(:),allocatable,save::Y
       double precision,dimension(:,:),allocatable,save ::X
       integer,dimension(:),allocatable,save ::idea,idg,idprob,idcor
@@ -82,6 +82,49 @@
       double precision,dimension(:,:),allocatable,save ::pprior
       integer,dimension(:),allocatable,save::fix
       double precision,dimension(:),allocatable,save::bfix
+      contains
+
+      subroutine class_weights(i,first,b,logprob,weight)
+        integer, intent(in) :: i,first
+        double precision, intent(in) :: b(*)
+        double precision, intent(out) :: logprob(ng),weight(ng)
+        integer :: k,offset
+
+        logprob=0.d0
+        if (prior(i).ne.0) then
+           weight=0.d0
+           weight(prior(i))=1.d0
+           return
+        end if
+        weight=pprior(i,:)
+        if (nprob.eq.0) return
+        offset=0
+        do k=1,nv
+           if (idprob(k).eq.0) cycle
+           logprob(1:ng-1)=logprob(1:ng-1)+X(first,k)*b(offset+1:offset+ng-1)
+           offset=offset+ng-1
+        end do
+        logprob=logprob-maxval(logprob)
+        logprob=logprob-log(sum(exp(logprob)))
+      end subroutine class_weights
+
+      subroutine normalize_mixture(logmass,weight,logtotal,ok)
+        double precision, intent(in) :: logmass(:)
+        double precision, intent(inout) :: weight(:)
+        double precision, intent(out) :: logtotal
+        logical, intent(out) :: ok
+        double precision :: peak,total
+
+        ! Excluded classes must not set the scale of the remaining densities.
+        peak=maxval(logmass,mask=weight.ne.0.d0)
+        where (weight.ne.0.d0) weight=weight*exp(logmass-peak)
+        total=sum(weight)
+        ok=total.gt.0.d0
+        if (.not.ok) return
+        weight=weight/total
+        logtotal=peak+log(total)
+      end subroutine normalize_mixture
+
       end module commun
 
 
@@ -104,21 +147,22 @@
 
       IMPLICIT NONE
 
-      integer ::i,j,k,l,m,g,l2,m2,id,jd,jj,npm,nef,it,j1,j2
+      integer ::i,j,k,l,m,g,l2,m2,id,jd,npm,nef,it,j1,j2
       integer ::ier,nmoins,kk
       double precision,dimension(maxmes,nea) ::Z,P
       double precision,dimension(maxmes,nv) ::X00,X2
-      double precision,dimension(nv) ::Xprob
+      double precision,dimension(ng) ::logprob
       double precision,dimension(nea,nea) ::Ut,Ut1
-      double precision,dimension(maxmes,maxmes) ::VC,Corr
+      double precision,dimension(maxmes,maxmes) ::Corr
       double precision,dimension(npm) :: b
       double precision,dimension(npmtot) :: b1
       double precision,dimension(maxmes*(maxmes+1)/2) ::Vi
-      double precision,dimension(nv) :: b0,b2,bprob
+      double precision,dimension(nv) :: b0,b2
       double precision :: vrais,eps,det
-      double precision ::thi,thj,temp
-      double precision ::Y4,expo
-      double precision,dimension(maxmes) :: mu,Y1,Y2,Y3,tcor
+      double precision ::thi,thj,correction,increment,updated
+      double precision ::Y4,logtotal
+      logical ::valid
+      double precision,dimension(maxmes) :: mu,Y1,Y2,tcor
       double precision,dimension(ng) :: pi
 
       b1=0.d0
@@ -171,6 +215,7 @@
 !----------- boucle sur les individus -------------
        kk=0
        vrais=0.d0
+       correction=0.d0
        it=0
        do i=1,ns
 
@@ -228,42 +273,15 @@
          if (nwg.eq.0.OR.NG.EQ.1) then
             P=0.d0
             P=MATMUL(Z,Ut)
-            VC=0.d0
-            VC=MATMUL(P,transpose(P))+Corr
-
-! Vi en vecteur
-
-            jj=0
-            Vi=0.d0
-            do j=1,nmes(i)
-               do k=j,nmes(i)
-                  jj=j+k*(k-1)/2
-                  Vi(jj)=VC(j,k)
-               end do
-            end do
-
-            CALL DSINV(Vi,nmes(i),eps,ier,det)
+            call factor_mixed_covariance(P,Corr,maxmes,nea,nmes(i),Vi,eps,ier,det)
             if (ier.eq.-1) then
                funcpa=-1.d9
                goto 654
             end if
-
-!     retransformation du vecteur Vi en matrice :
-
-            VC=0.d0
-            do j=1,nmes(i)
-               do k=1,nmes(i)
-                  if (k.ge.j) then
-                     VC(j,k)=Vi(j+k*(k-1)/2)
-                  else
-                     VC(j,k)=Vi(k+j*(j-1)/2)
-                  end if
-               end do
-            end do
          end if
 !     debut du calcul de la vraisemblance
 
-       vrais=vrais-nmes(i)*dlog(dble(2*3.14159265))
+       if (ng.eq.1) vrais=vrais-nmes(i)*dlog(dble(2*3.14159265))
 
 
 ! contribution individuelle a la vraisemblance
@@ -288,64 +306,16 @@
 
             mu=0.d0
             y2=0.d0
-            y3=0.d0
-            y4=0.d0
             mu=matmul(X00,b0)
             Y2=Y1-mu
-            Y3=matmul(VC,Y2)
-            Y4=DOT_PRODUCT(Y2,Y3)
+            call mahalanobis_squared(Vi,nmes(i),Y2,Y4)
 
 
             vrais=vrais-Y4
 
 ! cas 2 :  ng>1  composantes
          else
-            if (prior(i).ne.0) then
-                pi=0.d0
-                pi(prior(i))=1.d0
-             else
-                pi=1.d0   
-                if(nprob.gt.0) then
-                   
-                   ! transformation des  pig=exp(Xbg)/(1+somme(Xbk,k=1,G-1))
-                   Xprob=0.d0
-                   !Xprob(1)=1
-                   l=0
-                   do k=1,nv
-                      if (idprob(k).eq.1) then
-                         l=l+1
-                         Xprob(l)=X(it+1,k)
-                      end if
-                   end do
-                   pi=0.d0
-                   temp=0.d0
-                   Do g=1,ng-1
-                      bprob=0.d0
-                      do k=1,nvarprob
-                         bprob(k)=b1((k-1)*(ng-1)+g)
-                      end do
-                      
-                      temp=temp+exp(DOT_PRODUCT(bprob,Xprob))
-                      
-                      pi(g)=exp(DOT_PRODUCT(bprob,Xprob))
-                      
-                   end do
-                   
-                   pi(ng)=1/(1+temp)
-                   
-                   do g=1,ng-1
-                      pi(g)=pi(g)*pi(ng)
-                   end do
-                end if
-
-                !if(nprob.eq.0) then
-                !! on prend pprior
-                !pi=0.d0
-                do g=1,ng
-                   pi(g) = pi(g)*pprior(i,g)
-                end do
-                
-             end if
+            call class_weights(i,it+1,b1,logprob,pi)
 
 ! creation des vecteurs de variables explicatives
             l=0
@@ -368,7 +338,6 @@
 
             b2=0.d0
             b0=0.d0
-            expo=0.d0
             do g=1,ng
                nmoins=0
                l2=0
@@ -399,58 +368,31 @@
 
                   P=0.d0
                   P=MATMUL(Z,Ut1)
-                  VC=0.d0
-                  VC=MATMUL(P,transpose(P))+Corr
-
-! Vi en vecteur
-                  Vi=0.d0
-                  jj=0
-                  do j=1,nmes(i)
-                     do k=j,nmes(i)
-                        jj=j+k*(k-1)/2
-                        Vi(jj)=VC(j,k)
-                     end do
-                  end do
-
-                  CALL DSINV(Vi,nmes(i),eps,ier,det)
+                  call factor_mixed_covariance(P,Corr,maxmes,nea,nmes(i),Vi,eps,ier,det)
                   if (ier.eq.-1) then
                      funcpa=-1.d9
                      goto 654
                   end if
-
-!     retransformation du vecteur Vi en matrice :
-
-                  VC=0.d0
-                  do j=1,nmes(i)
-                     do k=1,nmes(i)
-                        if (k.ge.j) then
-                           VC(j,k)=Vi(j+k*(k-1)/2)
-                        else
-                           VC(j,k)=Vi(k+j*(j-1)/2)
-                        end if
-                     end do
-                  end do
-
                end if
 
                mu=0.d0
                y2=0.d0
-               y3=0.d0
-               y4=0.d0
                mu=matmul(X00,b0)+matmul(X2,b2)
                Y2=Y1-mu
-               Y3=Matmul(VC,Y2)
-               Y4=0.d0
-               Y4=DOT_PRODUCT(Y2,Y3)
+               call mahalanobis_squared(Vi,nmes(i),Y2,Y4)
 
-               expo = expo+pi(g)*exp((-det-Y4)/2.d0)
+               logprob(g)=logprob(g)-0.5d0*(det+Y4)
             end do
-
-            if (expo.le.0.d0) then
-                funcpa=-1.d9
-                goto 654
+            call normalize_mixture(logprob,pi,logtotal,valid)
+            if (.not.valid) then
+               funcpa=-1.d9
+               goto 654
             end if
-            vrais=vrais+2*log(expo)
+            ! Compensate for small contributions when the cohort likelihood is large.
+            increment=2.d0*logtotal-nmes(i)*log(dble(2*3.14159265))-correction
+            updated=vrais+increment
+            correction=(updated-vrais)-increment
+            vrais=updated
          end if
          it=it+nmes(i)
       end do
@@ -488,21 +430,21 @@
 
       implicit none
 
-      integer ::i,j,k,l,m,g,l2,m2,jj,it,npm,nef,ier,nmoins,kk,j1,j2
+      integer ::i,j,k,l,m,g,l2,m2,it,npm,nef,ier,nmoins,kk,j1,j2
       double precision,dimension(maxmes,nea) ::Z,P
       double precision,dimension(maxmes,nv) ::X0,X2
-      double precision,dimension(nv) ::Xprob
+      double precision,dimension(ng) ::logprob
       double precision,dimension(nea,nea) ::Ut,Ut1
-      double precision,dimension(maxmes,maxmes) ::VC,Corr
+      double precision,dimension(maxmes,maxmes) ::Corr
       double precision,dimension(npm) :: b,b1
       double precision,dimension(maxmes*(maxmes+1)/2) ::Vi
-      double precision,dimension(nv) :: b0,b2,bprob
+      double precision,dimension(nv) :: b0,b2
       double precision :: eps,det
-      double precision ::temp
       double precision ::Y4,f
       double precision,dimension(ng) ::fi,pi
+      logical ::valid
       double precision,dimension(ns,ng) ::PPI
-      double precision,dimension(maxmes) :: mu,Y1,Y2,Y3,tcor
+      double precision,dimension(maxmes) :: mu,Y1,Y2,tcor
 
 
 
@@ -603,85 +545,14 @@
         if (nwg.eq.0) then
           P=0.d0
           P=MATMUL(Z,Ut)
-          VC=0.d0
-          VC=MATMUL(P,transpose(P))+Corr
-
-! Vi en vecteur
-         jj=0
-         do j=1,nmes(i)
-            do k=j,nmes(i)
-               jj=j+k*(k-1)/2
-               Vi(jj)=VC(j,k)
-            end do
-         end do
-
-         CALL DSINV(Vi,nmes(i),eps,ier,det)
-         if (ier.eq.-1) then
-            PPI=-1.d0
-            go to 147
-         end if
-
-! retransformation du vecteur Vi en matrice :
-
-         do j=1,nmes(i)
-            do k=1,nmes(i)
-               if (k.ge.j) then
-                  VC(j,k)=Vi(j+k*(k-1)/2)
-               else
-                  VC(j,k)=Vi(k+j*(j-1)/2)
-               end if
-            end do
-         end do
+          call factor_mixed_covariance(P,Corr,maxmes,nea,nmes(i),Vi,eps,ier,det)
+          if (ier.eq.-1) then
+             PPI=-1.d0
+             goto 147
+          end if
        end if
 
-       if (prior(i).ne.0) then
-          pi=0.d0
-          pi(prior(i))=1.d0
-       else
-          pi=1.d0
-          if(nprob.gt.0) then
-             ! transformation des  pig=exp(Xbg)/(1+somme(Xbk,k=1,G-1))
-             Xprob=0.d0
-             !Xprob(1)=1
-             l=0
-             do k=1,nv
-                if (idprob(k).eq.1) then
-                   l=l+1
-                   Xprob(l)=X(it+1,k)
-                end if
-             end do
-             !     write(*,*)'l apres Xprob',l,(Xprob(j),j=1,10)
-             pi=0.d0
-             temp=0.d0
-             Do g=1,ng-1
-                bprob=0.d0
-                do k=1,nvarprob
-                   bprob(k)=b1((k-1)*(ng-1)+g)
-                end do
-                
-                temp=temp+exp(DOT_PRODUCT(bprob,Xprob))
-                
-                pi(g)=exp(DOT_PRODUCT(bprob,Xprob))
-                
-             end do
-             
-             pi(ng)=1/(1+temp)
-             
-             do g=1,ng-1
-                pi(g)=pi(g)*pi(ng)
-             end do
-          end if
-
-          !if(nprob.eq.0) then
-             
-             !! on prend pprior
-             !pi=0.d0
-             do g=1,ng
-                pi(g) = pi(g)*pprior(i,g)
-             end do
-
-       endif
-!     write(*,*)'pi',(pi(g),g=1,ng)
+       call class_weights(i,it+1,b1,logprob,pi)
 
 !     creation des vecteurs de variables explicatives
        l=0
@@ -736,55 +607,26 @@
 
              P=0.d0
              P=MATMUL(Z,Ut1)
-             VC=0.d0
-             VC=MATMUL(P,transpose(P))+Corr
-
-!     Vi en vecteur
-             jj=0
-             do j=1,nmes(i)
-                do k=j,nmes(i)
-                   jj=j+k*(k-1)/2
-                   Vi(jj)=VC(j,k)
-                end do
-             end do
-
-             CALL DSINV(Vi,nmes(i),eps,ier,det)
+             call factor_mixed_covariance(P,Corr,maxmes,nea,nmes(i),Vi,eps,ier,det)
              if (ier.eq.-1) then
                 PPI=-1.d0
                 goto 147
              end if
-
-!     retransformation du vecteur Vi en matrice :
-
-             do j=1,nmes(i)
-                do k=1,nmes(i)
-                   if (k.ge.j) then
-                      VC(j,k)=Vi(j+k*(k-1)/2)
-                   else
-                      VC(j,k)=Vi(k+j*(j-1)/2)
-                   end if
-                end do
-             end do
-
           end if
 
           mu=0.d0
           mu=matmul(X0,b0)+matmul(X2,b2)
 
           Y2=Y1-mu
-          Y3=MATMUL(VC,Y2)
-          Y4=DOT_PRODUCT(Y2,Y3)
-          fi(g)=fi(g)- nmes(i)*log(dble(2*3.14159265))
-          fi(g)=fi(g) -det
-          fi(g)=fi(g) - Y4
-          fi(g)=fi(g)/(2.d0)
-          fi(g)=exp(fi(g))
-
+          call mahalanobis_squared(Vi,nmes(i),Y2,Y4)
+          fi(g)=logprob(g)-0.5d0*(det+Y4)
        end do
-       f=DOT_PRODUCT(pi,fi)
-       do g=1,ng
-          PPI(i,g)=pi(g)*fi(g)/f
-       end do
+       call normalize_mixture(fi,pi,f,valid)
+       if (.not.valid) then
+          PPI=-1.d0
+          goto 147
+       end if
+       PPI(i,:)=pi
 
        it=it+nmes(i)
 
@@ -811,15 +653,14 @@
       integer ::ier,nmoins,nmes_cur,n2,nmoins2,kk
       double precision,dimension(maxmes,nea) ::Z,P
       double precision,dimension(maxmes,nv) ::X0,X2
-      double precision,dimension(nv) ::Xprob
+      double precision,dimension(ng) ::logprob
       double precision,dimension(nea) :: err2
       double precision,dimension(nea,nea) ::Ut,Ut1,vre,vrecondY
       double precision,dimension(maxmes,maxmes) ::VC,Corr,VC1,SigmaE,CovDev
       double precision,dimension(npm) ::b1
       double precision,dimension(maxmes*(maxmes+1)/2) ::Vi
-      double precision,dimension(nv) :: b0,b2,bprob,b3
+      double precision,dimension(nv) :: b0,b2,b3
       double precision :: eps,det
-      double precision ::temp
       double precision,dimension(nea,maxmes)::Valea,err3
       double precision,dimension(maxmes) :: mu,Y1,Y2,pred1,err1,tcor
       double precision,dimension(ng) :: pi
@@ -1054,53 +895,8 @@
 !     cas 2 :  ng>1  composantes
          else
 
-            if (prior(i).ne.0) then
-               pi=0.d0
-               pi(prior(i))=1.d0
-            else
-               pi=1.d0
-               if(nprob.gt.0) then
-
-                  !     transformation des  pig=exp(Xbg)/(1+somme(Xbk,k=1,G-1))
-                  Xprob=0.d0
-                  !Xprob(1)=1.d0
-                  l=0
-                  do k=1,nv
-                     if (idprob(k).eq.1) then
-                        l=l+1
-                        Xprob(l)=X(nmes_cur+1,k)
-                     end if
-                  end do
-                  !     write(*,*)'l apres Xprob',l,(Xprob(j),j=1,10)
-                  pi=0.d0
-                  temp=0.d0
-                  Do g=1,ng-1
-                     bprob=0.d0
-                     do k=1,nvarprob
-                        bprob(k)=b1((k-1)*(ng-1)+g)
-                     end do
-                     
-                     !     write(*,*)'g=',g,'nvarprob',nvarprob,'bprob='
-                     !     &,(bprob(k),k=1,nvarprob)
-
-                     temp=temp+exp(DOT_PRODUCT(bprob,Xprob))
-                     pi(g)=exp(DOT_PRODUCT(bprob,Xprob))
-                     
-                  end do
-                  pi(ng)=1.d0/(1.d0+temp)
-                  do g=1,ng-1
-                     pi(g)=pi(g)*pi(ng)
-                  end do
-               end if
-
-               !! on prend pprior
-               !pi=0.d0
-               do g=1,ng
-                  pi(g) = pi(g)*pprior(i,g)
-               end do
-               
-            end if
-!     write(*,*)'pi',(pi(g),g=1,ng)
+            call class_weights(i,nmes_cur+1,b1,logprob,pi)
+            pi=pi*exp(logprob)
 
 !     creation des vecteurs de variables explicatives
             l=0
@@ -1407,7 +1203,6 @@
       ncg=0
       ncssg=0
       nprob=0 !ng-1
-      nvarprob=0 !min(ng-1,1)
       do k=1,nv
          if (idg(k).eq.1) then
             ncssg=ncssg+1      ! nb var. sans melange
@@ -1415,7 +1210,6 @@
             ncg=ncg+1      ! nb var. dans melange
          end if
          nprob=nprob+(idprob(k))*(ng-1)
-         nvarprob=nvarprob+idprob(k)
       end do
 
       if((ng.eq.1.and.ncg.gt.0).or.(ng.eq.1.and.nprob.gt.0)) then
@@ -1504,3 +1298,187 @@
       end subroutine loglikhlme
 
 
+subroutine hlmederiv(ns,ng,nobs,nx,nz,nw,nl,blocks,m,visits,design,membership,prior,weights, &
+                     beta,row,col,theta,score,information,status,ne,event)
+  use commun, only: normalize_mixture
+  implicit none
+  integer, intent(in) :: ns,ng,nobs,nx,nz,nw,nl,blocks,m,ne
+  double precision, intent(inout) :: event(ns,ng,0:*)
+  integer, intent(in) :: visits(ns),prior(ns),beta(nx,ng),row(nl),col(nl)
+  double precision, intent(in) :: design(nobs,1+nx+nz),membership(ns,nw),weights(ng,ns),theta(m)
+  double precision, intent(out) :: score(m),information(m,m)
+  integer, intent(out) :: status
+  integer :: i,first,g,j,k,h,local_size,idx(nx+nl+1,ng)
+  double precision :: lower(nz,nz,blocks),sigma
+
+  status=0
+  score=0.d0
+  information=0.d0
+  sigma=theta(m)
+  local_size=nx+nl+1
+  lower=0.d0
+  do g=1,ng
+     h=min(g,blocks)
+     idx(1:nx,g)=beta(:,g)
+     do j=1,nl
+        k=m-1-(blocks-h+1)*nl+j
+        idx(nx+j,g)=k
+        lower(row(j),col(j),h)=theta(k)
+     end do
+     idx(local_size,g)=m
+  end do
+
+  first=1
+  do i=1,ns
+     call subject_derivatives(i,first,visits(i))
+     if (status.ne.0) return
+     first=first+visits(i)
+  end do
+  do j=1,m
+     do k=1,j-1
+        information(j,k)=information(k,j)
+     end do
+  end do
+
+contains
+
+  subroutine subject_derivatives(subject,start,n)
+    integer, intent(in) :: subject,start,n
+    integer :: a,b,c,d,r,s,t,u,v,group,block,ier,offset
+    double precision :: white(n,1+nx+nz),p(n,nz),z(n,nz),x(n,nx),residual(n),packed(n*(n+1)/2)
+    logical :: valid
+    double precision :: logits(ng),prob(ng),post(ng),logdensity(ng),scores(m,ng),average(m)
+    double precision :: curvature(local_size,local_size,ng),zr(nz),pr(nz),zz(nz,nz),zp(nz,nz),pp(nz,nz)
+    double precision :: det,quad,normalizer,term,variance
+
+    variance=sigma*sigma
+    scores=0.d0
+    logits=0.d0
+    prob=0.d0
+    if (prior(subject).ne.0) then
+       prob(prior(subject))=1.d0
+       post=prob
+    else
+       do a=1,nw
+          do group=1,ng-1
+             r=(a-1)*(ng-1)+group
+             prob(group)=prob(group)+membership(subject,a)*theta(r)
+          end do
+       end do
+       logits=prob-maxval(prob)
+       prob=exp(logits)
+       prob=prob/sum(prob)
+       post=weights(:,subject)
+       do a=1,nw
+          do c=1,ng-1
+             r=(a-1)*(ng-1)+c
+             scores(r,:)=-membership(subject,a)*prob(c)
+             scores(r,c)=scores(r,c)+membership(subject,a)
+             do b=a,nw
+                do d=1,ng-1
+                   s=(b-1)*(ng-1)+d
+                   if (s.lt.r) cycle
+                   term=-prob(c)*prob(d)
+                   if (c.eq.d) term=term+prob(c)
+                   information(r,s)=information(r,s)+membership(subject,a)*membership(subject,b)*term
+                end do
+             end do
+          end do
+       end do
+    end if
+
+    do group=1,ng
+       block=min(blocks,group)
+       if (group.eq.1.or.blocks.gt.1) then
+          ! Scaling L by sigma makes the shared covariance I + (Z L)(Z L)'.
+          white=design(start:start+n-1,:)
+          p=matmul(white(:,nx+2:),lower(:,:,block))
+          offset=0
+          do b=1,n
+             do a=1,b
+                packed(offset+a)=dot_product(p(a,:),p(b,:))
+             end do
+             offset=offset+b
+             packed(offset)=packed(offset)+1.d0
+          end do
+          call factor_covariance(packed,n,1.d-20,ier,det)
+          if (ier.lt.0) then
+             status=1
+             return
+          end if
+          do a=1,1+nx+nz
+             call mahalanobis_squared(packed,n,white(:,a),term)
+          end do
+          x=white(:,2:nx+1)
+          z=white(:,nx+2:)
+          p=matmul(z,lower(:,:,block))
+          zz=matmul(transpose(z),z)
+          zp=matmul(transpose(z),p)
+          pp=matmul(transpose(p),p)
+          curvature(1:nx,1:nx,block)=matmul(transpose(x),x)/variance
+       end if
+
+       residual=white(:,1)-matmul(x,theta(beta(:,group)))
+       quad=dot_product(residual,residual)/variance
+       logdensity(group)=-0.5d0*(det+quad)
+       zr=matmul(residual,z)
+       pr=matmul(residual,p)
+       scores(beta(:,group),group)=matmul(residual,x)/variance
+       scores(m,group)=(quad-n)/sigma
+       curvature(1:nx,local_size,group)=2.d0*scores(beta(:,group),group)/sigma
+       curvature(local_size,local_size,group)=(3.d0*quad-n)/variance
+
+       ! Each Cholesky parameter contributes a symmetric rank-two covariance derivative.
+       do a=1,nl
+          r=row(a)
+          s=col(a)
+          u=nx+a
+          scores(idx(u,group),group)=zr(r)*pr(s)/variance-zp(r,s)
+          curvature(u,local_size,group)=2.d0*zr(r)*pr(s)/(variance*sigma)
+          curvature(1:nx,u,group)=matmul(z(:,r)*pr(s)+p(:,s)*zr(r),x)/variance
+          do b=a,nl
+             t=row(b)
+             v=col(b)
+             term=pp(s,v)
+             if (s.eq.v) term=term-1.d0
+             curvature(u,nx+b,group)=(zz(r,t)*pr(s)*pr(v)+zp(r,v)*pr(s)*zr(t) &
+                  +zp(t,s)*zr(r)*pr(v)+term*zr(r)*zr(t))/variance-zz(r,t)*term-zp(r,v)*zp(t,s)
+          end do
+       end do
+    end do
+
+    ! Joint models need the covariance between the survival and longitudinal scores.
+    if (ne.gt.0) then
+       logdensity=logdensity+event(subject,:,0)
+       r=nw*(ng-1)
+       scores(r+1:r+ne,:)=transpose(event(subject,:,1:ne))
+    end if
+    call normalize_mixture(logdensity+logits,post,normalizer,valid)
+    if (.not.valid) then
+       status=1
+       return
+    end if
+    if (ne.gt.0) event(subject,:,0)=post
+    average=matmul(scores,post)
+    score=score+average
+
+    ! Observed information subtracts the conditional covariance of the class scores.
+    do group=1,ng
+       if (post(group).eq.0.d0) cycle
+       do b=1,local_size
+          s=idx(b,group)
+          block=group
+          if (b.le.nx) block=min(group,blocks)
+          do a=1,b
+             r=idx(a,group)
+             information(r,s)=information(r,s)+post(group)*curvature(a,b,block)
+          end do
+       end do
+       if (ng.eq.1) cycle
+       scores(:,group)=scores(:,group)-average
+       do b=1,m
+          information(1:b,b)=information(1:b,b)-post(group)*scores(b,group)*scores(1:b,group)
+       end do
+    end do
+  end subroutine subject_derivatives
+end subroutine hlmederiv
