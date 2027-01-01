@@ -125,7 +125,7 @@ hlmeDerivatives <- function(y, x, visits, ng, idg, idea, idprob, idiag, nwg,
 }
 
 fitGaussianModel <- function(b, objective, derivatives, clustertype, convB, convL, convG,
-                             indexHr, verbose, nproc, maxiter, ..., refine = TRUE) {
+                             indexHr, verbose, nproc, maxiter, ..., refine = TRUE, betaInformation = FALSE) {
     res <- mla(b=b, m=length(b), fn=objective, gr=derivatives$gr, hess=derivatives$hess,
                clustertype=clustertype, .packages=NULL, epsa=convB, epsb=convL, epsd=convG,
                partialH=indexHr, digits=8, print.info=verbose, blinding=FALSE, multipleTry=25,
@@ -135,7 +135,25 @@ fitGaussianModel <- function(b, objective, derivatives, clustertype, convB, conv
         is.finite(res$rdm) && res$rdm > 0) {
         res <- refineGaussianFit(res, derivatives, convB, convL, objective, ...)
     }
+    if (betaInformation && res$istop == 1) {
+        res$v <- betaCovariance(res, objective, ...)
+    }
     res
+}
+
+betaCovariance <- function(fit, objective, ...) {
+    # Short finite differences lose precision when the cohort log likelihood is large.
+    likelihood <- function(b) {
+        value <- objective(b, ...)
+        if (!is.finite(value) || value == -1e9) return(NA_real_)
+        value
+    }
+    tryCatch({
+        info <- -numDeriv::hessian(likelihood, fit$b, method.args=list(d=.005, eps=.0001, r=2))
+        covariance <- chol2inv(chol(info))
+        if (!all(is.finite(covariance))) return(fit$v)
+        covariance[upper.tri(covariance, diag=TRUE)]
+    }, error=function(e) fit$v)
 }
 
 refineGaussianFit <- function(fit, derivatives, convB, convL, objective, ...) {

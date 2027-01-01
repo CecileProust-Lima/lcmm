@@ -14,7 +14,7 @@
 #' \code{Jointlcmm}, \code{mpjlcmm} for a Joint latent class mixed model or \code{epoce} or
 #' \code{Diffepoce} for predictive accuracy computations or \code{externSurv}, \code{externX}
 #' for secondary regression models.
-#' @param long integer. Names are shortened if their length exceed long characters.
+#' @param long integer. Names longer than \code{long} characters are shortened.
 #' Default to 20 characters.
 #' @param \dots further arguments to be passed to or from other methods.  They
 #' are ignored in this function.

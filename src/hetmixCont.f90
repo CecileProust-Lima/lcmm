@@ -47,6 +47,7 @@
       double precision,dimension(:),allocatable,save::zitr
       double precision,dimension(:),allocatable,save::mm,mm1,mm2,im,im1,im2
       integer,save::rangeY
+      integer,allocatable,save::span(:)
       integer,dimension(:),allocatable,save::fix
       double precision,dimension(:),allocatable,save::bfix
       end module communc
@@ -62,8 +63,8 @@
       double precision,dimension(:),allocatable::mu
       double precision,dimension(:,:),allocatable::Z
       integer::numpat,nmescur
-      integer,parameter ::nf=1
       double precision,dimension(:),allocatable,save::seuils
+      double precision,allocatable,save :: threshold_gradient(:,:),base_cuts(:)
       end module donnees_indivc
 
 
@@ -92,23 +93,35 @@
       use communc
 !      use optim
       IMPLICIT NONE
-      integer ::i,j,k,l,m,g,l2,m2,id,jd,jj,npm,it,nmestot,ll,ii,j1,j2
+      integer ::i,j,k,l,m,g,l2,m2,id,jd,npm,it,nmestot,ll,ii,j1,j2
       integer ::ier,nmoins,kk
       double precision,dimension(maxmes,nv) ::Z,P,X00,X2
       double precision,dimension(nv) ::Xprob
       double precision,dimension(nv,nv) ::Ut,Ut1
-      double precision,dimension(maxmes,maxmes) ::VC,Corr
+      double precision,dimension(maxmes,maxmes) ::Corr
       double precision,dimension(npm) :: b
       double precision,dimension(npmtot) :: b1
       double precision,dimension(maxmes*(maxmes+1)/2) ::Vi
       double precision,dimension(nv) :: b0,b2,bprob
       double precision :: vrais,eps,det,som,thi,thj,temp
-      double precision ::Y4,expo,jacobien,beta_densite,ytemp
-      double precision,dimension(maxmes) :: mu,Y1,Y2,Y3,tcor
+      double precision ::Y4,expo,jacobien
+      double precision,dimension(maxmes) :: mu,Y1,Y2,tcor
       double precision,dimension(ng) :: pi
       double precision,dimension(-1:(ntrtot-3))::splaa
-      double precision::aa1,bb1,dd1,aa,bb,betai,cc1
+      double precision::aa1,bb1,dd1,aa,bb,cc1
 
+      integer :: category
+      double precision,allocatable :: transformed(:),log_density(:)
+      logical,allocatable :: known(:)
+      logical :: discrete
+
+      ! Limit the lookup table to compact integer scales, even for very sparse observations.
+      discrete=idlink.eq.1.and.maxY-minY.le.nobs.and.maxY.ge.minY
+      if (discrete) discrete=all(Y.ge.minY.and.Y.le.maxY.and.(Y-minY).eq.anint(Y-minY))
+      if (discrete) then
+         allocate(transformed(0:nint(maxY-minY)),log_density(0:nint(maxY-minY)),known(0:nint(maxY-minY)))
+         known=.false.
+      end if
       b1=0.d0
       eps=1.D-20
       l=0
@@ -162,6 +175,16 @@
       end if
 
 ! ----------- boucle sur les individus -------------
+      if (idlink.eq.1) then
+         k=nef+nvc+nwg
+         aa1=exp(b1(k+1))/(1+exp(b1(k+1)))
+         bb1=exp(b1(k+2))/(1+exp(b1(k+2)))
+         bb1=aa1*(1.d0-aa1)*bb1
+         cc1=abs(b1(k+3))
+         dd1=abs(b1(k+4))
+         aa=aa1*aa1*(1-aa1)/bb1-aa1
+         bb=aa*(1-aa1)/aa1
+      end if
       nmestot=0
       vrais=0.d0
       jacobien=0.d0
@@ -216,6 +239,11 @@
 
          if (idlink.eq.0) then  ! Linear link
 
+            if (b1(nef+nvc+nwg+2).le.0.d0) then
+               funcpac=-1.d9
+               goto 654
+            end if
+
             do j=1,nmes(i)
                nmestot=nmestot+1
                Y1(j)=(dble(Y(nmestot))-b1(nef+nvc+nwg+1))/abs(b1(nef+nvc+nwg+2))
@@ -225,33 +253,29 @@
          else if (idlink.eq.1) then  ! Beta link
 
 
-            aa1=exp(b1(nef+nvc+nwg+1))/ &
-             (1+exp(b1(nef+nvc+nwg+1)))
-            bb1=exp(b1(nef+nvc+nwg+2))/ &
-             (1+exp(b1(nef+nvc+nwg+2)))
-            bb1=aa1*(1.d0-aa1)*bb1
-
-            cc1=abs(b1(nef+nvc+nwg+3))
-
-            dd1=abs(b1(nef+nvc+nwg+4))
-
-            aa=aa1*aa1*(1-aa1)/bb1-aa1
-            bb=aa*(1-aa1)/aa1
-
             do j=1,nmes(i)
 
                nmestot=nmestot+1
 
-               ytemp=(dble(Y(nmestot))-minY+epsY)/(maxY-minY+2*epsY)
-               Y1(j)=(betai(aa,bb,ytemp)-cc1)/dd1
-
-
+               if (discrete) then
+                  category=nint(Y(nmestot)-minY)
+                  if (known(category)) then
+                     Y1(j)=transformed(category)
+                     temp=log_density(category)
+                  else
+                     call beta_value(Y(nmestot),Y1(j),temp)
+                     transformed(category)=Y1(j)
+                     log_density(category)=temp
+                     known(category)=.true.
+                  end if
+               else
+                  call beta_value(Y(nmestot),Y1(j),temp)
+               end if
                if (Y1(j).eq.999.d0) then
                   funcpac=-1.d9
                   goto 654
                end if
-
-               jacobien = jacobien + log(abs(beta_densite(ytemp,aa,bb))/dd1)
+               jacobien=jacobien+temp
                jacobien=jacobien-log(abs(maxY-minY+2*epsY))
             end do
 
@@ -269,21 +293,8 @@
 
                nmestot=nmestot+1
 
-               ll=0
-               if (Y(nmestot).eq.zitr(ntrtot-2)) then
-                  ll=ntrtot-3
-               end if
+               ll=span(nmestot)
                som=0.d0
-               do kk = 2,ntrtot-2
-                  if ((Y(nmestot).ge.zitr(kk-1)).and. &
-                      (Y(nmestot).lt.zitr(kk))) then
-                     ll=kk-1
-                  end if
-               end do
-               if (ll.lt.1.or.ll.gt.ntrtot-3) then
-                funcpac=-1.d9
-                goto 654
-               end if
                if (ll.gt.1) then
                   do ii=2,ll
                      som=som+splaa(ii-3)
@@ -311,42 +322,13 @@
          if (nwg.eq.0.OR.NG.EQ.1) then
             P=0.d0
             P=MATMUL(Z,Ut)
-            VC=0.d0
-            VC=MATMUL(P,transpose(P))+Corr
-               !print*,"variance ok"
-! Vi en vecteur
-
-            jj=0
-            Vi=0.d0
-            do j=1,nmes(i)
-               do k=j,nmes(i)
-                  jj=j+k*(k-1)/2
-                  Vi(jj)=VC(j,k)
-               end do
-            end do
-                  !print*,"avant dsinv"
-            CALL dsinv(Vi,nmes(i),eps,ier,det)
-            !print*,"apres dsinv"
+            call factor_mixed_covariance(P,Corr,maxmes,nea,nmes(i),Vi,eps,ier,det)
             if (ier.eq.-1) then
                funcpac=-1.d9
                goto 654
             end if
-
-!     retransformation du vecteur Vi en matrice :
-
-            VC=0.d0
-            do j=1,nmes(i)
-               do k=1,nmes(i)
-                  if (k.ge.j) then
-                     VC(j,k)=Vi(j+k*(k-1)/2)
-                  else
-                     VC(j,k)=Vi(k+j*(j-1)/2)
-                  end if
-               end do
-            end do
          end if
 
-        ! print*,"v inverse",VC
 !     debut du calcul de la vraisemblance
        vrais=vrais-nmes(i)*dlog(dble(2*3.14159265))
 ! contribution individuelle a la vraisemblance
@@ -377,12 +359,9 @@
 
             mu=0.d0
             y2=0.d0
-            y3=0.d0
-            y4=0.d0
             mu=matmul(X00,b0)
             Y2=Y1-mu
-            Y3=matmul(VC,Y2)
-            Y4=DOT_PRODUCT(Y2,Y3)
+            call mahalanobis_squared(Vi,nmes(i),Y2,Y4)
 
             vrais=vrais-Y4
 ! if(i<9) then
@@ -520,49 +499,18 @@
 
                   P=0.d0
                   P=MATMUL(Z,Ut1)
-                  VC=0.d0
-                  VC=MATMUL(P,transpose(P))+Corr
-
-! Vi en vecteur
-                  Vi=0.d0
-                  jj=0
-                  do j=1,nmes(i)
-                     do k=j,nmes(i)
-                        jj=j+k*(k-1)/2
-                        Vi(jj)=VC(j,k)
-                     end do
-                  end do
-
-                  CALL dsinv(Vi,nmes(i),eps,ier,det)
+                  call factor_mixed_covariance(P,Corr,maxmes,nea,nmes(i),Vi,eps,ier,det)
                   if (ier.eq.-1) then
                      funcpac=-1.d9
                      goto 654
                   end if
-
-!     retransformation du vecteur Vi en matrice :
-
-                  VC=0.d0
-                  do j=1,nmes(i)
-                     do k=1,nmes(i)
-                        if (k.ge.j) then
-                           VC(j,k)=Vi(j+k*(k-1)/2)
-                        else
-                           VC(j,k)=Vi(k+j*(j-1)/2)
-                        end if
-                     end do
-                  end do
-
                end if
 
                mu=0.d0
                y2=0.d0
-               y3=0.d0
-               y4=0.d0
                mu=matmul(X00,b0)+matmul(X2,b2)
                Y2=Y1-mu
-               Y3=Matmul(VC,Y2)
-               Y4=0.d0
-               Y4=DOT_PRODUCT(Y2,Y3)
+               call mahalanobis_squared(Vi,nmes(i),Y2,Y4)
 
                expo = expo+pi(g)*exp((-det-Y4)/2.d0)
 
@@ -582,6 +530,15 @@
 
       return
 
+      contains
+        subroutine beta_value(observation,value,density)
+          double precision, intent(in) :: observation
+          double precision, intent(out) :: value,density
+          double precision :: scaled,betai,beta_densite
+          scaled=(observation-minY+epsY)/(maxY-minY+2*epsY)
+          value=(betai(aa,bb,scaled)-cc1)/dd1
+          density=log(abs(beta_densite(scaled,aa,bb))/dd1)
+        end subroutine beta_value
       end function funcpac
 
 
@@ -1528,34 +1485,24 @@
 
 
 
-      subroutine design_splines (ier)
-
-      use communc
-
+      subroutine lcmmsplinebasis(n,ntrtot,Y,zitr,mm2,mm1,mm,im2,im1,im,span,ier)
       implicit none
-
-      integer ::j,i,jj,l,k,ier
+      integer :: n,ntrtot,jj,l,ier,span(n)
+      double precision :: Y(n),zitr(-1:ntrtot),mm2(n),mm1(n),mm(n),im2(n),im1(n),im(n)
       double precision ::ht,htm,ht2,ht3,h,hh,h2,h3,h2n,hn,hht
 
       ier=0
-      jj=0
-      l=0
-      do i=1,ns
-         do j=1,nmes(i)
-            jj=jj+1
-!     ou se trouve la valeur de zi
-
-            do k = 2,ntrtot-2
-               if ((Y(jj).ge.zitr(k-1)).and.(Y(jj).lt.zitr(k))) then
-                  l=k-1
-               endif
-
-            end do
-
-
-            if (Y(jj).eq.zitr(ntrtot-2)) then
-               l=ntrtot-3
+      do jj=1,n
+            if (Y(jj).lt.zitr(1).or.Y(jj).gt.zitr(ntrtot-2)) then
+               ier=-1
+               return
             end if
+            l=1
+            do while (l.lt.ntrtot-3)
+               if (Y(jj).lt.zitr(l+1)) exit
+               l=l+1
+            end do
+            span(jj)=l
 
             ht2 = zitr(l+1)-Y(jj)
             htm= Y(jj)-zitr(l-1)
@@ -1591,13 +1538,10 @@
             im1(jj)=htm*mm1(jj)/(3.d0)+h3*mm(jj)/(3.d0)
             im(jj)=ht*mm(jj)/(3.d0)
 
-         end do
       end do
 
-
-765     continue
-
-      end subroutine design_splines
+765   continue
+      end subroutine lcmmsplinebasis
 
 
 
@@ -1859,36 +1803,79 @@
 
 
 !-----------------------------------------------------------
-!                   VRAIS_DISCRET
-!------------------------------------------------------------
-
-
-      subroutine vrais_discret(b,m,id,thi,jd,thj,vraisdiscret)
-
-
-        use communc,only:ns,nmes
-        use donnees_indivc,only:nmescur
-
+      subroutine link_thresholds(link,cuts,ier)
+        use communc, only: rangeY,minY,maxY,epsY,ntrtot,idlink,zitr
         implicit none
+        integer :: k,l,ier
+        double precision :: link(ntrtot),cuts(rangeY),points(rangeY),basis(rangeY,3)
+        double precision :: coef(-1:ntrtot-3),a,b,mean,variance,betai,t,offset
 
-        integer::m,i,id,jd
-        double precision::thi,thj,vrais_discret_i,vraisdiscret
-        double precision,dimension(m)::b
+        ier=0
+        select case(idlink)
+        case(0)
+           do k=1,rangeY
+              cuts(k)=((minY+k-link(1))/abs(link(2))+(minY+k-1-link(1))/abs(link(2)))/2
+           end do
+        case(1)
+           mean=exp(link(1))/(1+exp(link(1)))
+           variance=mean*(1-mean)*(exp(link(2))/(1+exp(link(2))))
+           a=mean*mean*(1-mean)/variance-mean
+           b=a*(1-mean)/mean
+           do k=1,rangeY
+              t=(minY+k-0.5d0-minY+epsY)/(maxY-minY+2*epsY)
+              cuts(k)=(betai(a,b,t)-abs(link(3)))/abs(link(4))
+           end do
+        case(2)
+           coef=link(2:ntrtot)**2
+           do k=1,rangeY
+              points(k)=minY+k-0.5d0
+           end do
+           call splines_seuils(rangeY,points,basis,ier)
+           if (ier.ne.0) return
+           l=1
+           offset=0.d0
+           do k=1,rangeY
+              do while (l.lt.ntrtot-3)
+                 if (points(k).lt.zitr(l+1)) exit
+                 offset=offset+coef(l-2)
+                 l=l+1
+              end do
+              cuts(k)=link(1)+offset+coef(l-2)*basis(k,3)+coef(l-1)*basis(k,2)+coef(l)*basis(k,1)
+           end do
+        end select
+      end subroutine link_thresholds
 
-        vraisdiscret=0.d0
-        nmescur=0
-        do i=1,ns
-           vraisdiscret = vraisdiscret + vrais_discret_i(b,m,id,thi,jd,thj,i)
-           nmescur = nmescur + nmes(i)
+      subroutine prepare_threshold_gradient(link)
+        use communc, only: rangeY,ntrtot
+        use donnees_indivc, only: threshold_gradient,base_cuts
+        implicit none
+        integer :: k,ier
+        double precision :: link(ntrtot),trial(ntrtot),step,plus(rangeY),minus(rangeY)
+
+        ! The same cut points apply to all subjects and quadrature nodes.
+        allocate(base_cuts(rangeY))
+        call link_thresholds(link,base_cuts,ier)
+        if (ier.ne.0) then
+           deallocate(base_cuts)
+           return
+        end if
+        allocate(threshold_gradient(ntrtot,0:rangeY+1))
+        threshold_gradient=0.d0
+        do k=1,ntrtot
+           step=max(1.d-6,1.d-4*abs(link(k)))
+           trial=link
+           trial(k)=link(k)+step
+           call link_thresholds(trial,plus,ier)
+           if (ier.ne.0) exit
+           trial(k)=link(k)-step
+           call link_thresholds(trial,minus,ier)
+           if (ier.ne.0) exit
+           threshold_gradient(k,1:rangeY)=(plus-minus)/(2*step)
         end do
+        if (ier.ne.0.or.any(.not.(abs(threshold_gradient).lt.huge(1.d0)))) deallocate(threshold_gradient)
+      end subroutine prepare_threshold_gradient
 
-        return
-
-      end subroutine vrais_discret
-
-
-
-      double precision function vrais_discret_i(b,npm,id,thi,jd,thj,i)
+      double precision function vrais_discret_i(b,npm,id,thi,jd,thj,i,score,hasScore)
 
         use communc
 !        use optim
@@ -1896,24 +1883,19 @@
 
         IMPLICIT NONE
         integer ::i,j,k,l,m,g,l2,m2,npm,id,jd
-        integer ::nmoins,nspl,ier,ii,kk,ll
+        logical :: hasScore
+        double precision :: score(npm),single(1),integral(npm+1)
+        integer ::nmoins,ier
         double precision,dimension(maxmes,nv) ::X00,X2
         double precision,dimension(nv) ::Xprob
         double precision,dimension(nea,nea) ::Ut
-        double precision,dimension(nea) ::Xea
         double precision,dimension(npm) :: b
         double precision,dimension(npmtot) :: b1
         double precision,dimension(nv) :: b0,b2,bprob
-        double precision :: expo,temp,vraisobsc,vraisdiscret,ytemp,ytemp1, &
-             aa1,bb1,cc1,dd1,aa,bb,thi,thj,som,betai
+        double precision :: expo,temp,vraisdiscret,thi,thj
         double precision,dimension(ng) :: pi
-!        double precision,dimension(rangeY+1) :: valY
-!        double precision,dimension(rangeY+1,3) :: imseuil
-        double precision,dimension(rangeY) :: valY
-        double precision,dimension(rangeY,3) :: imseuil
-        double precision,dimension(-1:ntrtot-3)::splaa
 
-
+        if (id.eq.0) hasScore=.false.
         allocate(Ut1(nea,nea),mu(maxmes),Z(maxmes,nea),seuils(rangeY))
 
         b1=0.d0
@@ -1934,147 +1916,15 @@
 
 !        write(*,*)'b1',b1
 
-        ! ============ creation des seuils pour le calcul de vrais
-
-
-        seuils=0.d0
-        if (idlink.eq.0) then  ! Linear link
-           do k=1,rangeY
-              ytemp=(minY+k-b1(nef+nvc+nwg+1))/abs(b1(nef+nvc+nwg+2))
-              ytemp1=(minY+k-1-b1(nef+nvc+nwg+1))/abs(b1(nef+nvc+nwg+2))
-              seuils(k)=(ytemp+ytemp1)/2
-           end do
-
-        else if (idlink.eq.1) then  ! Beta link
-
-           aa1=exp(b1(nef+nvc+nwg+1))/ &
-                (1+exp(b1(nef+nvc+nwg+1)))
-           bb1=exp(b1(nef+nvc+nwg+2))/ &
-                (1+exp(b1(nef+nvc+nwg+2)))
-           bb1=aa1*(1.d0-aa1)*bb1
-
-           cc1=abs(b1(nef+nvc+nwg+3))
-
-           dd1=abs(b1(nef+nvc+nwg+4))
-
-           aa=aa1*aa1*(1-aa1)/bb1-aa1
-           bb=aa*(1-aa1)/aa1
-
-           do k=1,rangeY
-!      creation des seuils
-! soit milieu echelle Lambda + ATTENTION CHANGEMENT TAILLE VALY
-!              ytemp=(minY+k-minY+epsY)/(maxY-minY+2*epsY)
-!              ytemp1=(minY+k-1-minY+epsY)/(maxY-minY+2*epsY)
-!              seuils(k)=(betai(aa,bb,ytemp1)+betai(aa,bb,ytemp)-2*cc1)/dble(2*dd1)
-
-! soit milieu echelle Y
-              ytemp=dble(minY+k-5.d-1-minY+epsY)/dble(maxY-minY+2*epsY)
-              seuils(k)=(betai(aa,bb,ytemp)-cc1)/dble(dd1)
-           end do
-
-        else if (idlink.eq.2) then ! Splines link
-
-          bb=b1(nef+nvc+nwg+1)
-          splaa=0.d0
-          do kk=2,ntrtot
-             splaa(kk-3)=b1(nef+nvc+nwg+kk)*b1(nef+nvc+nwg+kk)
-          end do
-
-
-          valY=minY
-          imseuil=0.d0
-
-! creation des seuils : soit ValY sur le discret:
-!          nspl=rangeY+1
-!          do k=1,rangeY+1
-!             valY(k)=k-1
-!          end do
-
-         ! creation des seuils : soit ValY au milieu +0.5
-          nspl=rangeY
-          do k=1,rangeY
-             valY(k)=minY+k-5.d-1
-          end do
-
-          call splines_seuils(nspl,valY,imseuil,ier)
-          if(ier.eq.-1) then
-!             write(*,*)'ier eq -1 vrais_i'
-             vraisdiscret=-1.d9
-             goto 2587
-          endif
-
-          Do k=1,rangeY
-
-!      creation des seuils
-! Si milieu de Lambda : changer def de Val(Y) au dessus + de commentariser la deuxième partie
-! soit milieu echelle Y, alors mettre  "valY(k)=k-5.d-1" et garder que la première partie ci-dessous
-             ll=0
-             if (ValY(k).eq.zitr(ntrtot-2)) then
-                ll=ntrtot-3
-             end if
-             som=0.d0
-             do kk = 2,ntrtot-2
-                if ((ValY(k).ge.zitr(kk-1)).and. &
-                     (ValY(k).lt.zitr(kk))) then
-                   ll=kk-1
-                end if
-             end do
-!             if (ll.lt.1.or.ll.gt.ntrtot-3) then
-!                write(*,*) 'probleme dans seuilcont splines'
-!                write(*,*) 'll=',ll,'Y+1=',valY(k)
-!                stop
-!             end if
-             if (ll.gt.1) then
-                do ii=2,ll
-                   som=som+splaa(ii-3)
-                end do
-             end if
-             seuils(k)=bb+ som +splaa(ll-2)*imseuil(k,3)  &
-                  +splaa(ll-1)*imseuil(k,2)+splaa(ll)*imseuil(k,1)
-
-! Que si milieu intervalle echelle Lambda
-!             ! puis h(k+1)
-!
-!             ll=0
-!             if (ValY(k+1).eq.zitr(ntrtot-2)) then
-!                ll=ntrtot-3
-!             end if
-!             som=0.d0
-!             do kk = 2,ntrtot-2
-!                if ((ValY(k+1).ge.zitr(kk-1)).and. &
-!                     (ValY(k+1).lt.zitr(kk)))then
-!                   ll=kk-1
-!                end if
-!             end do
-!             if (ll.lt.1.or.ll.gt.ntrtot-3) then
-!             end if
-!             if (ll.gt.1) then
-!                do ii=2,ll
-!                   som=som+splaa(ii-3)
-!                end do
-!             end if
-!
-!             seuils(k)=seuils(k)+ bb+ som +splaa(ll-2)*imseuil(k+1,3)  &
-!                  +splaa(ll-1)*imseuil(k+1,2)+splaa(ll)*imseuil(k+1,1)
-!
-!             seuils(k)=seuils(k)/2.d0
-
- 
-          end do
-
-
-!      if (i.eq.1) then
-!         do k=1,nspl
-!            write(*,*)'imseuil',(imseuil(k,l),l=1,3)
-!         end do
-!         write(*,*)'ValY',(valY(k),k=1,nspl)
-!         write(*,*)"seuils",(seuils(k),k=1,rangeY)
-!       end if
-
-
-       end if
-
-
+        if (allocated(base_cuts).and.id.le.npm-ntrtot) then
+           seuils=base_cuts
+        else
+           call link_thresholds(b1(npmtot-ntrtot+1:npmtot),seuils,ier)
+           if (ier.ne.0) then
+              vraisdiscret=-1.d9
+              goto 2587
+           end if
+        end if
 
 !----------- rappel des parametres utilises ---------
 
@@ -2150,19 +2000,19 @@
 
 !         write(*,*)'mu',mu
 
-         if (nea.gt.0) then
-            temp=vraisobsc()
-         else
-            Xea=0.d0
-            call vraistotc(nea,Xea,nf,temp)
+         call integrate_discrete(1,single)
+         temp=max(single(1),1.d-300)
+         if (id.eq.0.and.nea.ge.1.and.nea.le.4.and.npm.eq.npmtot &
+              .and.(idlink.eq.0.or.allocated(threshold_gradient)) &
+              .and.nwg.eq.0.and.idg(1).eq.1.and.temp.gt.1.d-300) then
+            call integrate_discrete(npm+1,integral)
+            ! Vector quadrature can select a different order in the tails.
+            hasScore=integral(1).eq.temp
+            if (hasScore) then
+               score=-integral(2:npm+1)/temp
+               if (idlink.eq.0) score(npm-1:npm)=score(npm-1:npm)/b(npm)
+            end if
          end if
-
-
-         if(temp.lt.1.d-300) then
-!            write(*,*)'temp a 1.d-300',i
-            temp=1.d-300
-         end if
-
          vraisdiscret=vraisdiscret+log(temp)
 
 
@@ -2293,18 +2143,8 @@
             mu=0.d0
             mu=matmul(X00,b0)+matmul(X2,b2)
 
-            if (nea.gt.0) then
-               temp=vraisobsc()
-            else
-               Xea=0.d0
-               call vraistotc(nea,Xea,nf,temp)
-            end if
-
-            if (temp.lt.1.d-300) then
-
-!               write(*,*)'temp a 1.d-300',i
-               temp=1.d-300
-            end if
+            call integrate_discrete(1,single)
+            temp=max(single(1),1.d-300)
             expo = expo+pi(g)*temp
 
 
@@ -2413,91 +2253,28 @@
 !
 ! =================================================================
 
-      double precision function vraisobsc()
-
-!        use lois_normalesc
-        use donnees_indivc
-        use communc
-
-
+      subroutine integrate_discrete(count,result)
+        use communc, only: nea
         implicit none
-        integer::j
-        external ::vraistotc
-        INTEGER ::NDIM2, NF2, MINPTS, MAXPTS, RESTAR
-        INTEGER ::NEVAL, IFAIL
-        DOUBLE PRECISION ::EPSABS, EPSREL
-        DOUBLE PRECISION,dimension(2) ::RESULT
-        DOUBLE PRECISION,dimension(2) :: ABSERR2
-        DOUBLE PRECISION,dimension(1000) ::WORK
-        double precision,dimension(1)::Xea
-        integer :: npg
-        !     fin de declaration des variables de mvndst
-!        integer :: npt
-!        double precision::deter,rl,uniran,phid
-!        integer ::line,nloop,iquad,iprint,ifault
-        double precision :: funvls
+        external vraistotc
+        integer :: count,j,evaluations,status
+        double precision :: result(count),error(count),work(max(1000,2*(count+nea)))
+        double precision :: nodes(2,51),values(count),zero(1)
 
-        double precision, dimension(2,51)::Gauss
-
-        ndim2=nea
-        nf2=nf
         result=0.d0
-
-        if (nea.gt.1) then
-
-           MINPTS=30
-           MAXPTS=500               !  100 !500
-           EPSABS=1.d-100
-           EPSREL=1.d-100
-           RESTAR=0
-           call  hrmsym( NDIM2, NF2, MINPTS, MAXPTS, vraistotc, EPSABS, &
-                EPSREL, RESTAR, RESULT, ABSERR2, NEVAL, IFAIL, WORK)
-
-           if (result(1).le. 1.d-300) then
-              result(1)=1.d-300
-           end if
-           vraisobsc=result(1)
-
-           return
-
+        if (nea.eq.0) then
+           zero=0.d0
+           call vraistotc(nea,zero,count,result)
+        else if (nea.eq.1) then
+           call gausshermite(nodes,30)
+           do j=1,30
+              call vraistotc(nea,nodes(1,j),count,values)
+              result=result+nodes(2,j)*values
+           end do
         else
-              npg=30
-              ! on definit les points
-              call gausshermite(gauss,npg)
-
-              ! boucle pour faire l'integration multiple
-              do j=1,npg
-                 Xea(1)=gauss(1,j)
-                 call vraistotc(nea,Xea,nf2,funvls)
-                 result(1)=result(1)+funvls*gauss(2,j)
-              end do
-
-              if (result(1).le. 1.d-300) then
-                 result(1)=1.d-300
-              end if
-
-              vraisobsc=result(1)
-              return
-
+           call hrmsym(nea,count,30,500,vraistotc,1.d-100,1.d-100,0,result,error,evaluations,status,work)
         end if
-
-
-
-
-      end function vraisobsc
-
-
-
-
-
-
-! ===============================================================
-!
-!     Vraisemblance sachant les effets aleatoires
-! ===============================================================
-
-
-
+      end subroutine integrate_discrete
 
       subroutine vraistotc(NDIM2,Xea,nf2,FUNVLS)
 
@@ -2506,79 +2283,77 @@
 !      use lois_normales
 
       implicit none
-      double precision ::vraisind,gamma1,gamma0,alnorm
-      double precision :: funvls,sup,inf
-      integer::ndim2,nf2,i,k,j,ind
-      logical ::upper
-      double precision,dimension(NDIM2)::Xea
-      double precision,dimension(NDIM2)::ui
-      double precision, dimension(maxmes)::mu1
-      i=numpat
-      nf2=nf2
+      integer :: ndim2,nf2,j,k,category
+      double precision :: Xea(ndim2),ui(ndim2),funvls(nf2),alnorm,center,probability
+      double precision :: lower,upperBound,lowDensity,highDensity,shift,stretch
+      double precision, parameter :: normalizer=0.39894228040143267794d0
+      integer :: a,b,index
+      logical,parameter :: upper=.false.
 
-
-
-
-      mu1=0.d0
-      ui=0.d0
-      if (NDIM2.ge.1) then
-         ui=MATMUL(Ut1,Xea)
-         mu1=mu+MATMUL(Z,ui)
-      else
-         mu1=mu
-      end if
-
-!      if (i.lt.3) then
-!    write(*,*)'seuils',seuils
-!         write(*,*)'mu1',mu1
-!         write(*,*)'mu',mu
-!         write(*,*)'Xea',Xea
-!      end if
-
-
-
-      vraisind=1.d0
-
-      upper=.false.
-
-      do j=1,nmes(i)
-         ind=0
-         if (Y(nmescur+j).eq.minY) then
-            gamma0=(seuils(1)-mu1(j))
- !           write(*,*)'gamma0',gamma0
-            vraisind=vraisind*(alnorm(gamma0,upper))
-            ind=1
-         else
-            sup=seuils(1)
-            inf=sup
-            do k=1,rangeY-1
-               sup=seuils(k+1)
-               if (Y(nmescur+j).eq.dble(minY+k)) then
-                  gamma1=(sup-mu1(j))
-                  gamma0=(inf-mu1(j))
- !           write(*,*)'gamma0',gamma0,gamma1
-                  vraisind=vraisind*(alnorm(gamma1,upper) &
-                 -alnorm(gamma0,upper))
-                  ind=1
-               end if
-               inf=sup
-            end do
-            if (Y(nmescur+j).eq.maxY) then
-               gamma0=(sup-mu1(j))
-   !         write(*,*)'gamma0',gamma0
-               vraisind=vraisind*(1.d0-alnorm(gamma0,upper))
-               ind=1
-            end if
-
-         end if
-
+      do k=1,ndim2
+         ui(k)=dot_product(Ut1(k,:),Xea)
       end do
 
-!      if (i.lt.3) then
-!         write(*,*)'vraistotc',vraisind
-!      end if
-
-      FUNVLS=vraisind
+      funvls=0.d0
+      funvls(1)=1.d0
+      do j=1,nmes(numpat)
+         center=mu(j)
+         if (ndim2.gt.0) center=center+dot_product(Z(j,:),ui)
+         ! Discrete outcomes are consecutive integer categories starting at minY.
+         category=nint(Y(nmescur+j)-minY)
+         if (rangeY.lt.1.or.category.lt.0.or.category.gt.rangeY) cycle
+         if (Y(nmescur+j).ne.minY+category) cycle
+         if (category.eq.0) then
+            probability=alnorm(seuils(1)-center,upper)
+         else if (category.eq.rangeY) then
+            probability=1.d0-alnorm(seuils(rangeY)-center,upper)
+         else
+            probability=alnorm(seuils(category+1)-center,upper)-alnorm(seuils(category)-center,upper)
+         end if
+         if (probability.eq.0.d0) then
+            funvls=0.d0
+            return
+         end if
+         if (nf2.gt.1) then
+            ! Derivatives of the normal interval mass with respect to location and link scale.
+            lower=0.d0
+            upperBound=0.d0
+            lowDensity=0.d0
+            highDensity=0.d0
+            if (category.gt.0) then
+               lower=seuils(category)
+               lowDensity=normalizer*exp(-0.5d0*(lower-center)**2)
+            end if
+            if (category.lt.rangeY) then
+               upperBound=seuils(category+1)
+               highDensity=normalizer*exp(-0.5d0*(upperBound-center)**2)
+            end if
+            shift=funvls(1)*(lowDensity-highDensity)
+            stretch=funvls(1)*(lower*lowDensity-upperBound*highDensity)
+            funvls(2:nf2)=funvls(2:nf2)*probability
+            index=1
+            do k=2,nv
+               if (idg(k).eq.0) cycle
+               index=index+1
+               funvls(index)=funvls(index)+shift*X(nmescur+j,k)
+            end do
+            do a=1,ndim2
+               do b=1,a
+                  if (idiag.eq.1.and.a.ne.b) cycle
+                  index=index+1
+                  funvls(index)=funvls(index)+shift*Z(j,a)*Xea(b)
+               end do
+            end do
+            if (idlink.eq.0) then
+               funvls(nf2-1)=funvls(nf2-1)+shift
+               funvls(nf2)=funvls(nf2)+stretch
+            else
+               funvls(index+1:nf2)=funvls(index+1:nf2)+funvls(1)* &
+                    (highDensity*threshold_gradient(:,category+1)-lowDensity*threshold_gradient(:,category))
+            end if
+         end if
+         funvls(1)=funvls(1)*probability
+      end do
 
       end subroutine vraistotc
 
@@ -2590,24 +2365,29 @@
 !===========================================================
 
 
-      subroutine computUACV(b,m,rlindiv,vopt,UACV)
+      subroutine computUACV(b,m,rlindiv,vopt,UACV,rldiscret)
 
 ! Calcul du gradient et de la matrice remplacant la hessienne
 ! par Fisher scoring empirique
         use communc
-        use donnees_indivc,only:nmescur
+        use donnees_indivc,only:nmescur,threshold_gradient,base_cuts
 
         IMPLICIT NONE
 
         integer::m,i,k,id,j
         double precision::vrais_discret_i,vrais_cont_i, &
-             rldiscret,UACV,trace,th0,thn,th,rlcont
+             rldiscret,UACV,trace,th0,thn,th
+        logical :: hasScore
+        double precision :: unused(m)
         double precision,dimension(m,1)::Uscore, Uscore2
         double precision,dimension(m)::b
         double precision,dimension(m*(m+1)/2)::vopt
         double precision,dimension(m,m)::J_cond,H_1,MAT
         double precision,dimension(ns)::rlindiv
 
+        if (ng.eq.1.and.idlink.ne.0.and.m.eq.npmtot.and.nea.ge.1.and.nea.le.4) then
+           call prepare_threshold_gradient(b(m-ntrtot+1:m))
+        end if
         J_cond=0.d0
         th0=0.d0
         rlindiv=0.d0
@@ -2618,18 +2398,18 @@
 ! Calcul des gradients par sujets et totaux
         nmescur=0
         rldiscret=0.d0
-        rlcont=0.d0
         DO i=1,ns
            Uscore=0.d0
            Uscore2=0.d0
-           rlindiv(i)=vrais_discret_i(b,m,id,th0,id,th0,i)
+           rlindiv(i)=vrais_discret_i(b,m,id,th0,id,th0,i,Uscore(:,1),hasScore)
            rldiscret=rldiscret+rlindiv(i)
-           rlcont=rlcont+vrais_cont_i(b,m,id,th0,id,th0,i)
            do k=1,m
               th=DMAX1(1.d-6, 1.d-4 * DABS(b(k)))
               thn=-1.D0*th
-              Uscore(k,1)=-(vrais_discret_i(b,m,k,th,id,th0,i) &
-                   - vrais_discret_i(b,m,k,thn,id,th0,i))/(2.d0*th)
+              if (.not.hasScore) then
+                 Uscore(k,1)=-(vrais_discret_i(b,m,k,th,id,th0,i,unused,hasScore) &
+                      - vrais_discret_i(b,m,k,thn,id,th0,i,unused,hasScore))/(2.d0*th)
+              end if
               Uscore2(k,1)=-(vrais_cont_i(b,m,k,th,id,th0,i) &
                    - vrais_cont_i(b,m,k,thn,id,th0,i))/(2.d0*th)
            END DO
@@ -2655,17 +2435,9 @@
            trace=trace+MAT(k,k)
         end do
 
-        rldiscret=rldiscret/dble(ns)
-        UACV=-rldiscret+trace/dble(ns-1)
-
-!        write(*,*)'rldiscret',rldiscret,trace
-!        write(*,*)'rlcont',ns,rlcont
-
-!        write(*,*)'MAT',MAT
- !       write(*,*)'J_cond',J_cond
-  !      write(*,*)'H_1',H_1
-
-        return
+        if (allocated(base_cuts)) deallocate(base_cuts)
+        if (allocated(threshold_gradient)) deallocate(threshold_gradient)
+        UACV=-rldiscret/dble(ns)+trace/dble(ns-1)
 
         end subroutine computUACV
 
@@ -2780,6 +2552,10 @@
          Y1=0.d0
 
          if (idlink.eq.0) then  ! Linear link
+            if (b1(nef+nvc+nwg+2).le.0.d0) then
+               vrais_cont_i=-1.d9
+               goto 654
+            end if
 
             do j=1,nmes(i)
                nmestot=nmestot+1
@@ -3375,7 +3151,8 @@
 
 
       if (idlink.eq.2) then
-         call design_splines(ier)
+         allocate(span(nobs))
+         call lcmmsplinebasis(nobs,ntrtot,Y,zitr,mm2,mm1,mm,im2,im1,im,span,ier)
          if (ier.eq.-1) then
             go to 1589
          end if
@@ -3442,13 +3219,7 @@
 
 
             if (Ydiscret.eq.1.and.ncor.eq.0) then
-               id=0
-               thi=0.d0
-               call vrais_discret(b0,npm0,id,thi,id,thi,vraisdiscret)
-
-!               write(*,*)'avant UACV'
-               call computUACV(b0,npm0,rlindiv,v,UACV)
-!               write(*,*)'arpes UACV'
+               call computUACV(b0,npm0,rlindiv,v,UACV,vraisdiscret)
             end if
 
          end if
@@ -3462,6 +3233,7 @@
 
       deallocate(Y,X,idprob,idea,idg,idcor,nmes,prior,pprior)
 
+      if (allocated(span)) deallocate(span)
       deallocate(zitr,mm,mm1,mm2,im,im1,im2)
 
       deallocate(fix,bfix)
