@@ -35,19 +35,19 @@ subroutine postREmult(g0,Y0,X0,idprob0,idea0,idg0,idcor0,idcontr0 &
   double precision,dimension(nobs0,(ncontr0+sum(idcontr0)))::X01
   double precision,dimension(ncontr0+sum(idcontr0))::b01
   double precision,dimension(nea0,nea0) ::Ut,varB
-  double precision,dimension(nobs0,nobs0) ::VC,Corr
+  double precision,dimension(nobs0,nobs0) ::Corr
   double precision,dimension(nobs0*(nobs0+1)/2) ::Vi
   double precision,dimension(nv0) :: b0,b2
   double precision,dimension(nvc0+1)::mvc
   double precision,dimension(nea0*(nea0+1)/2)::vectVarB
   double precision::det,eta0,jacobien,beta_densite,ytemp,Y4,YRE2
-  double precision,dimension(nobs0) :: mu,Y1,Y2,Y3,tcor,wi,wsim
+  double precision,dimension(nobs0) :: mu,fixed_mean,Y1,Y2,tcor,wi,wsim
   double precision :: asim, ai
   double precision,dimension(-1:maxval(ntrtot0)-3)::splaa
   double precision::aa1,bb1,dd1,aa,bb,betai,cc1
   double precision,dimension(nea0)::ui,YRE
   double precision::binf,bsup,som,eps
-  double precision::div,vrais_l,vrais_u
+  double precision::variance,vrais_l,vrais_u
   double precision,external::alnorm
 
 
@@ -624,7 +624,8 @@ subroutine postREmult(g0,Y0,X0,idprob0,idea0,idg0,idcor0,idcontr0 &
      
 
      ! esperance conditionnelle
-     mu = matmul(X00,b0)+matmul(X2,b2)+matmul(X01,b01)+matmul(Z,ui)
+     fixed_mean = matmul(X00,b0)+matmul(X2,b2)+matmul(X01,b01)+matmul(Z,ui)
+     mu = fixed_mean
      !print*,"mu = ", mu
      !print*,"nMC = ", nMC
      som = 0.d0
@@ -640,7 +641,7 @@ subroutine postREmult(g0,Y0,X0,idprob0,idea0,idg0,idcor0,idcontr0 &
            wi=0.d0
            wi=matmul(Corr,wsim)
 
-           mu = mu + wi
+           mu = fixed_mean + wi
            
         end if
 
@@ -660,7 +661,7 @@ subroutine postREmult(g0,Y0,X0,idprob0,idea0,idg0,idcor0,idcontr0 &
         !! simuler l'EA specifique au test
         ai=0.d0
         if(nalea.gt.0) then
-           asim = seqMC(nMC * (sum(nmes(1,:)) + yk - 1) + l)
+           asim = seqMC(nMC * (dimMC0 - nalea + yk - 1) + l)
            ai = b1(nprob+nef+ncontr+nvc+nwg+ncor+ny+yk)*asim
         end if
         !print*,"ai=",ai
@@ -712,29 +713,16 @@ subroutine postREmult(g0,Y0,X0,idprob0,idea0,idg0,idcor0,idcontr0 &
 
            if(nmes(1,yk).gt.0) then
               
-              !! inverse de variance de Y|ui,wi
-              VC=0.d0
-              det=0.d0
-              do j1=1,nmes(1,yk)
-                 VC(j1,j1) = 1.d0 / b1(nprob+nef+ncontr+nvc+nwg+ncor+yk)**2 !variance de l'erreur yk
-                 det = det + dlog(b1(nprob+nef+ncontr+nvc+nwg+ncor+yk)**2)
-              end do
-
-!print*,"det =", det
-              ! calcul de la vrais
-              Y2=0.d0
-              Y3=0.d0
-              Y4=0.d0
+              variance=b1(nprob+nef+ncontr+nvc+nwg+ncor+yk)**2
+              if (variance.le.0.d0) then
+                 vraispost=-1.d9
+                 goto 1589
+              end if
               do j=1,nmes(1,yk)
                  Y2(j) = Y1(sumMesYk+j)-mu(sumMesYk+j)-ai
               end do
-              Y3=matmul(VC,Y2)
-              Y4=DOT_PRODUCT(Y2,Y3)
-
-              div = (dble(2*3.14159265)**(dble(nmes(1,yk)/2.d0)))*sqrt(exp(det))
-!print*, "Y4=",Y4, "  div=",div
-vrais_l = vrais_l * exp(-Y4/2.d0)/div
-!print*,"vrais_l=", vrais_l
+              Y4=sum(Y2(1:nmes(1,yk))**2)/variance
+              vrais_l=vrais_l*exp(-0.5d0*(Y4+nmes(1,yk)*log(dble(2*3.14159265)*variance)))
            end if
 
         end if

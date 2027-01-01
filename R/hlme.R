@@ -1196,12 +1196,27 @@ hlme <-
         }
         else
         {  
-            res <- mla(b=b, m=length(b), fn=loglikhlme,
-                       clustertype=clustertype,.packages=NULL,
-                       epsa=convB,epsb=convL,epsd=convG,partialH=indexHr,
-                       digits=8,print.info=verbose,blinding=FALSE,
-                       multipleTry=25,file="",
-                       nproc=nproc,maxiter=maxiter,minimize=FALSE,
+            derivatives <- NULL
+            if (ncor0 == 0 && nea0 > 0 && NEF > 0 && all(pprior0 >= 0)) {
+                derivatives <- hlmeDerivatives(Y0, X0, nmes0, ng0, idg0, idea0, idprob0,
+                                               idiag0, nwg0, prior0, pprior0, fix0, bfix)
+            }
+            fitModel <- function(...) {
+                res <- fitGaussianModel(b, loglikhlme, derivatives, clustertype, convB, convL,
+                                        convG, indexHr, verbose, nproc, maxiter, ...,
+                                        refine=ng0 > 1)
+                # Single-class fits also provide the sampling covariance for random starts.
+                if (ng0 == 1 && !is.null(derivatives) && res$istop == 1) {
+                    v <- marqLevAlg::deriva(b=res$b, funcpa=loglikhlme, ...)$v
+                    information <- matrix(0, length(b), length(b))
+                    upper <- upper.tri(information, diag=TRUE)
+                    information[upper] <- v[seq_len(sum(upper))]
+                    factor <- tryCatch(chol(information), error=function(e) NULL)
+                    if (!is.null(factor) && all(is.finite(factor))) res$v <- chol2inv(factor)[upper]
+                }
+                res
+            }
+            res <- fitModel(
                        Y0=Y0,X0=X0,prior0=prior0,pprior0=pprior0,idprob0=idprob0,idea0=idea0,
                        idg0=idg0,idcor0=idcor0,ns0=ns0,ng0=ng0,nv0=nv0,nobs=nobs0,
                        nea0=nea0,nmes0=nmes0,idiag=idiag0,nwg0=nwg0,ncor0=ncor0,
