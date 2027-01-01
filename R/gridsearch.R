@@ -59,6 +59,11 @@
 gridsearch <- function(m,rep,maxiter,minit,cl=NULL)
 {
     mc <- match.call()$m
+    if (identical(mc[[1]], quote(lcmm))) {
+        # Only the continuous likelihood ranks starts. Keep diagnostics for the final fit.
+        mc <- match.call(lcmm, mc)
+        mc$computeDiscrete <- FALSE
+    }
     mc$maxiter <- maxiter
     
     models <- vector(mode="list",length=rep)
@@ -126,8 +131,8 @@ gridsearch <- function(m,rep,maxiter,minit,cl=NULL)
     llmodels <- sapply(models,function(x){return(x$loglik)})
     kmax <- which.max(llmodels)
 
+    mc <- match.call()$m
     mc$B <- models[[kmax]]$best
-    mc$maxiter <- match.call()$m$maxiter
     
     return(do.call(as.character(mc[[1]]),as.list(mc[-1]), envir=parent.frame()))
 }
