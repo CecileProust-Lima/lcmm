@@ -127,6 +127,62 @@ subroutine dmfsd(a,n,eps,ier)
 end subroutine dmfsd
 
 
+subroutine factor_mixed_covariance(p,corr,maxmes,nea,n,a,eps,ier,det)
+  implicit none
+  integer,intent(in) :: maxmes,nea,n
+  double precision,intent(in) :: p(maxmes,nea),corr(maxmes,maxmes),eps
+  double precision,intent(out) :: a(n*(n+1)/2),det
+  integer,intent(out) :: ier
+  integer :: j,k,index
+
+  index=0
+  do k=1,n
+     do j=1,k
+        index=index+1
+        a(index)=dot_product(p(j,:),p(k,:))+corr(j,k)
+     end do
+  end do
+  call factor_covariance(a,n,eps,ier,det)
+end subroutine factor_mixed_covariance
+
+
+subroutine factor_covariance(a,n,eps,ier,det)
+  implicit none
+  integer,intent(in) :: n
+  integer,intent(out) :: ier
+  double precision,intent(inout) :: a(n*(n+1)/2)
+  double precision,intent(in) :: eps
+  double precision,intent(out) :: det
+  integer :: i
+
+  call dmfsd(a,n,eps,ier)
+  det=0.d0
+  if (ier.lt.0) return
+  do i=1,n
+     det=det+log(a(i*(i+1)/2))
+  end do
+  det=2.d0*det
+end subroutine factor_covariance
+
+
+subroutine mahalanobis_squared(factor,n,residual,value)
+  implicit none
+  integer,intent(in) :: n
+  double precision,intent(in) :: factor(n*(n+1)/2)
+  double precision,intent(inout) :: residual(n)
+  double precision,intent(out) :: value
+  integer :: i,offset
+
+  ! For V = U' U, ||U'^(-1) r||^2 needs only one solve with the packed factor.
+  offset=0
+  do i=1,n
+     residual(i)=(residual(i)-dot_product(factor(offset+1:offset+i-1),residual(1:i-1)))/factor(offset+i)
+     offset=offset+i
+  end do
+  value=dot_product(residual,residual)
+end subroutine mahalanobis_squared
+
+
 subroutine dsinv(A,N,EPS,IER,DET)
 
   !
@@ -158,28 +214,8 @@ subroutine dsinv(A,N,EPS,IER,DET)
   double precision::din,work
   integer::ind,ipiv,i,j,k,l,min,kend,lhor,lver,lanf
 
-  !
-  !     FACTORIZE GIVEN MATRIX BY MEANS OF SUBROUTINE DMFSD
-  !     A=TRANSPOSE(T) * T
-  !
-
-  call dmfsd(A,n,eps,ier)
-
-  det=0.d0
-
+  call factor_covariance(A,n,eps,ier,det)
   if (ier.lt.0) goto 9
-  if (ier.ge.0) det=0.d0
-  !
-  !     INVERT UPPER TRIANGULAR MATRIX T
-  !     PREPARE INVERSION-LOOP
-  !
-  !
-  ! calcul du log du determinant
-
-  do i=1,n
-     det=det+dlog(A(i*(i+1)/2))
-  end do
-  det=2*det
   ipiv=n*(n+1)/2
   ind=ipiv
   !
